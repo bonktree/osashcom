@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+[Unit]
+Description=Serial single-connection SSH daemon on %I
+Documentation=man:sshd(8)
+Documentation=https://0pointer.de/blog/projects/serial-console.html
+BindsTo=dev-%i.device
+After=dev-%i.device systemd-user-sessions.service plymouth-quit-wait.service getty-pre.target
+After=rc-local.service
+StartLimitIntervalSec=0
+
+[Service]
+Environment=TERM=dumb
+ExecStart=-/usr/local/bin/serial-sshd /dev/%I
+Type=exec
+Restart=always
+RestartSec=1
+UtmpIdentifier=%I
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+TTYPath=/dev/%I
+TTYReset=yes
+TTYVHangup=yes
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+
+[Install]
+WantedBy=getty.target

@@ -1,0 +1,2 @@
+# Serial port serial-sshd listens on (see /etc/init.d/serial-sshd).
+DEVICE=ttyS1

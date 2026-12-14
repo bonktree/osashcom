@@ -1,0 +1,268 @@
+#!/usr/bin/python3
+"""Relay stdin/stdout to a VirtualBox serial port configured as a TCP server on the host."""
+import argparse
+import os
+from select import poll, POLLERR, POLLHUP, POLLIN, POLLOUT
+from signal import signal, set_wakeup_fd, SIGHUP, SIGPIPE, SIG_IGN
+import socket
+import sys
+import time
+
+PROG = 'vbox-comconn'
+CONNECT_TIMEOUT = 10.0
+DRAIN_TIMEOUT = 5.0
+
+DEFAULT_BURST = 16384
+CHUNK = 65536
+MAX_PENDING = 2 << 20
+
+def uint(text):
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError('expected an integer, got %r' % text)
+    if value < 0:
+        raise argparse.ArgumentTypeError('expected a non-negative integer, got %r' % text)
+    return value
+
+
+def positive_float(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError('expected a number of seconds, got %r' % text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError('expected a positive number of seconds, got %r' % text)
+    return value
+
+
+def watch_hangup():
+    """Return the read end of a pipe that receives a byte when SIGHUP arrives.
+
+    ssh sends SIGHUP to its ProxyCommand when it exits and does not wait for
+    the data flow to drain. We add a handler for the signal, but force a timeout
+    of DRAIN_TIMEOUT seconds from that moment on.
+    """
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    os.set_blocking(write_fd, False)
+    set_wakeup_fd(write_fd)
+    signal(SIGHUP, lambda *_: None)
+    return read_fd
+
+
+def wait_ms(deadlines, now):
+    """Milliseconds for poll(): the earliest of the given deadlines, or None."""
+    waits = [max(0.0, deadline - now) for deadline in deadlines if deadline is not None]
+    return None if not waits else max(0, int(min(waits) * 1000))
+
+
+def relay(sock, hangup_fd):
+    """Forward stdin to sock and sock to stdout as fast as the peers accept it.
+
+    Once ssh has hung up or the ends on stdin/stdout have closed, the relay
+    has DRAIN_TIMEOUT seconds to deliver what is still in flight and to wait
+    for the server to close; then the socket is dropped.
+    """
+    pending = bytearray()
+    stdin_open = True
+    half_closed = False
+    sock_eof = False
+    stdout_dead = False
+    drain_deadline = None
+    poller = poll()
+    poller.register(hangup_fd, POLLIN)
+    poller.register(0, POLLIN)
+    poller.register(sock.fileno(), POLLIN)
+
+    while True:
+        now = time.monotonic()
+        poller.modify(0, POLLIN if stdin_open and len(pending) < MAX_PENDING else 0)
+        poller.modify(sock.fileno(), 0 if sock_eof else POLLIN | (POLLOUT if pending and not half_closed else 0))
+        events = dict(poller.poll(wait_ms([drain_deadline], now)))
+        now = time.monotonic()
+        if hangup_fd in events:
+            try:
+                os.read(hangup_fd, 4096)
+            except OSError:
+                pass
+            if drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+        if 0 in events:
+            if events[0] & POLLHUP and drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+            if events[0] & (POLLIN | POLLHUP) and stdin_open and len(pending) < MAX_PENDING:
+                data = os.read(0, min(CHUNK, MAX_PENDING - len(pending)))
+                if data:
+                    pending += data
+                else:
+                    stdin_open = False
+                    if drain_deadline is None:
+                        drain_deadline = now + DRAIN_TIMEOUT
+        if sock.fileno() in events:
+            mask = events[sock.fileno()]
+            if mask & (POLLIN | POLLHUP | POLLERR):
+                try:
+                    data = sock.recv(CHUNK)
+                except BlockingIOError:
+                    data = None
+                except OSError:
+                    data = b''
+                if data == b'':
+                    sock_eof = True
+                elif data and not stdout_dead:
+                    try:
+                        os.write(1, data)
+                    except BrokenPipeError:
+                        stdout_dead = True
+                        if drain_deadline is None:
+                            drain_deadline = now + DRAIN_TIMEOUT
+            if mask & POLLOUT and pending and not half_closed:
+                try:
+                    sent = sock.send(pending)
+                except OSError:
+                    break
+                del pending[:sent]
+        if not stdin_open and not pending and not half_closed:
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            half_closed = True
+            if drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+        if sock_eof:
+            break
+        if drain_deadline is not None and now >= drain_deadline:
+            break
+
+
+def relay_shaped(sock, hangup_fd, rate, burst):
+    """Like relay(), but never send more than rate bytes per second.
+
+    rate must be positive. Up to burst bytes go at full speed; after that every
+    sent byte has to be earned back at rate bytes per second.
+    """
+    min_chunk = min(2048, burst)
+    pending = bytearray()
+    tokens = float(burst)
+    last = time.monotonic()
+    stdin_open = True
+    half_closed = False
+    sock_eof = False
+    stdout_dead = False
+    drain_deadline = None
+    poller = poll()
+    poller.register(hangup_fd, POLLIN)
+    poller.register(0, POLLIN)
+    poller.register(sock.fileno(), POLLIN)
+
+    while True:
+        now = time.monotonic()
+        poller.modify(0, POLLIN if stdin_open and len(pending) < burst else 0)
+        poller.modify(sock.fileno(), 0 if sock_eof else POLLIN | (POLLOUT if pending and tokens >= min_chunk and not half_closed else 0))
+        token_deadline = now + (min_chunk - tokens) / rate if pending and tokens < min_chunk else None
+        events = dict(poller.poll(wait_ms([drain_deadline, token_deadline], now)))
+        now = time.monotonic()
+        tokens = min(float(burst), tokens + rate * (now - last))
+        last = now
+        if hangup_fd in events:
+            try:
+                os.read(hangup_fd, 4096)
+            except OSError:
+                pass
+            if drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+        if 0 in events:
+            if events[0] & POLLHUP and drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+            if events[0] & (POLLIN | POLLHUP) and stdin_open and len(pending) < burst:
+                data = os.read(0, min(CHUNK, burst - len(pending)))
+                if data:
+                    pending += data
+                else:
+                    stdin_open = False
+                    if drain_deadline is None:
+                        drain_deadline = now + DRAIN_TIMEOUT
+        if sock.fileno() in events:
+            mask = events[sock.fileno()]
+            if mask & (POLLIN | POLLHUP | POLLERR):
+                try:
+                    data = sock.recv(CHUNK)
+                except BlockingIOError:
+                    data = None
+                except OSError:
+                    data = b''
+                if data == b'':
+                    sock_eof = True
+                elif data and not stdout_dead:
+                    try:
+                        os.write(1, data)
+                    except BrokenPipeError:
+                        stdout_dead = True
+                        if drain_deadline is None:
+                            drain_deadline = now + DRAIN_TIMEOUT
+            if mask & POLLOUT and pending and not half_closed:
+                amount = min(len(pending), int(tokens))
+                try:
+                    sent = sock.send(pending[:amount])
+                except OSError:
+                    break
+                del pending[:sent]
+                tokens -= sent
+        if not stdin_open and not pending and not half_closed:
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            half_closed = True
+            if drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+        if sock_eof:
+            break
+        if drain_deadline is not None and now >= drain_deadline:
+            break
+
+
+def main():
+    pa = argparse.ArgumentParser(
+        prog=PROG,
+        description='Relays 8-bit stdin/stdout to a VirtualBox serial port '
+                    'configured as a TCP server on the host.\n'
+                    'When ssh exits and sends SIGHUP, the bytes still in flight are forwarded '
+                    'and the server is given at most %g seconds to close, so the connector never hangs. '
+                    'Limits the rate at which data is sent to the VM.' % DRAIN_TIMEOUT)
+    pa.add_argument('host', help='TCP server host (example: localhost)')
+    pa.add_argument('port', type=uint, help='TCP server port (example: 2331)')
+    pa.add_argument('--ospeed', metavar='BYTES', type=uint, default=196608,
+                    help='upper output data rate limit, in bytes per second '
+                         '(default: 192 * 1024; 0 disables the limit)')
+    pa.add_argument('--burst', metavar='BURST', type=uint, default=DEFAULT_BURST,
+                    help='amount of data that may be sent at full speed '
+                         'before the limit applies, in bytes '
+                         '(default: %d; 0 selects the default value)' % DEFAULT_BURST)
+    pa.add_argument('-w', '--connect-timeout', metavar='SECONDS', type=positive_float,
+                    default=CONNECT_TIMEOUT,
+                    help='seconds to wait for the TCP connection to be established '
+                         '(default: %g)' % CONNECT_TIMEOUT)
+    args = pa.parse_args()
+
+    try:
+        sock = socket.create_connection((args.host, args.port), timeout=args.connect_timeout)
+    except OSError as exc:
+        sys.stderr.write('%s: %s:%s: %s\n' % (PROG, args.host, args.port, exc.strerror or exc))
+        return 255
+
+    signal(SIGPIPE, SIG_IGN)
+    hangup_fd = watch_hangup()
+    with sock:
+        sock.setblocking(False)
+        if args.ospeed > 0:
+            relay_shaped(sock, hangup_fd, args.ospeed, args.burst or DEFAULT_BURST)
+        else:
+            relay(sock, hangup_fd)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
