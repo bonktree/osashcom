@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 8
+tab_width = 8
+max_line_length = 96
+
+[meson.build]
+indent_size = 2
+
+[*.py]
+indent_size = 4
+max_line_length = 120
+
+[*.{service,conf}]
+indent_size = 4
+
+[etc/init.d/*]
+indent_style = tab
+
+[*.md]
+trim_trailing_whitespace = false
