@@ -18,3 +18,17 @@ exe = executable(
 )
 
 test('basic', exe)
+
+install_data(
+  'etc/systemd/system/osashcom@.service',
+  install_dir : '/etc/systemd/system',
+)
+install_data(
+  'etc/init.d/osashcom',
+  install_dir : '/etc/init.d',
+  install_mode : 'rwxr-xr-x',
+)
+install_data(
+  'etc/sysconfig/osashcom',
+  install_dir : '/etc/sysconfig',
+)
