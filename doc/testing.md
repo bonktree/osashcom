@@ -1,18 +1,31 @@
-## Testing `serial-sshd`
+## Testing `osashcom`
 
 All tests drive the real thing from the host: ssh sessions through
-`bin/vbox-comconn` (as ProxyCommand, `contrib/vmssh` wraps the command) to the
+`contrib/vbox-comconn` (as ProxyCommand, `contrib/vmssh` wraps the command) to the
 VM's serial port, which VirtualBox exposes as a TCP server (`localhost:2331`).
 Nothing is mocked; banners, key exchange, bulk data and the failures all cross
 the emulated UART.
 
 ### Example setup
 
-* VM: `bin/serial-sshd` installed as `/usr/local/bin/serial-sshd`,
-  `serial-sshd@ttyS1` enabled and active, root logs in with a key.
+* VM: `osashcom` installed as `/usr/local/bin/osashcom`,
+  `osashcom@ttyS1` enabled and active, root logs in with a key.
 * Host: python3 and the OpenSSH client.
+* The tests that need this VM stay in `contrib/tests/`; `tests/` holds what
+  `meson test` runs without it (the scanner's unit tests and the command
+  line), plus the re2c oracle of the scanner.
+* The VM's root shell is on `localhost:2330`; `contrib/tests/vmconsole.py` drives
+  it from a script (`vmconsole.py 'systemctl restart osashcom@ttyS1'`, or
+  `--put local remote` to copy a file when the serial link itself is down).
+* Progress is visible with `journalctl -u osashcom@ttyS1 -f` on the VM:
+  `waiting for a client`, `client detected, sshd started`, `sshd exited`.
+  sshd logs through syslog like the system sshd, so its own messages
+  (`Bad packet length`, `Accepted publickey`) are under its syslog identity
+  (`journalctl -t sshd`, or `/var/log/messages`), not in the unit's journal.
 * Runner: `python3 contrib/tests/stress.py [--quick] [--load] [--host HOST]
-  [--port PORT] [--ssh-target USER@DEST] [--device ttyS1] [--uart N] [test ...]`.
+  [--port PORT] --ssh-target USER@DEST [--device ttyS1] [--uart N] [--unit osashcom]
+  [test ...]`. `--unit` names the systemd unit the broker runs as, so the Python
+  prototype's `serial-sshd` is tested with `--unit serial-sshd`.
   A full run takes about 3 minutes; `--quick` shrinks payloads and counts,
   `--load` adds the saturated-CPU test, named arguments select single tests.
   The runner leaves the service alone; on the VM it only creates and removes
@@ -27,9 +40,12 @@ the emulated UART.
 * the guest's serial buffer-overrun counter (`bo` on the UART's line of
   `/proc/tty/driver/serial`) does not grow: no byte was dropped between the
   emulated UART and sshd;
-* `journalctl -u serial-sshd@ttyS1` shows no `Bad packet length`, no
+* sshd's log for the test sessions (`journalctl -t sshd`, or the syslog file on
+  machines without the journal) shows no `Bad packet length`, no
   `message authentication code incorrect` and no
-  `Timeout before authentication` for the test sessions.
+  `Timeout before authentication`;
+* `journalctl -u osashcom@ttyS1` shows `client detected, sshd started` and
+  `sshd exited` for every session and nothing else.
 
 ### Automated tests
 
@@ -47,7 +63,7 @@ the emulated UART.
 | `rekey` | key exchange inside a busy session | 400 KB up and down with `-o RekeyLimit=32k` | both sha1 match |
 | `multiplex` | several channels in one connection (ControlMaster) | 4 concurrent channels, each downloading 80 to 83 KB | 4 of 4 payloads intact |
 | `junk` | non-SSH input on the idle port | 3 s after a session ended a detached job writes `junk\nnotssh\x01\n` to `/dev/ttyS1`; the next session reads the journal | no `client detected` was logged for the garbage |
-| `keepalive`, `keepalive+ssh` | the idle line, and the reaping of a dead client it triggers | a plain TCP client connects and just reads; then ssh | the idle line is seen within about 8 s; ssh works right after that client disconnects |
+| `keepalive`, `keepalive+ssh` | the idle line, and the reaping of a dead client it triggers | a plain TCP client connects and reads; it closes only after the whole line has arrived and a short pause, because a client that hangs up while the port is still sending can take VirtualBox's serial backend down; then ssh | the idle line is seen within about 8 s; ssh works right after that client disconnects |
 
 ### Manual tests
 
@@ -55,18 +71,49 @@ the emulated UART.
 banner is held back for 9 s (`contrib/tests/delay-proxy.py`), longer than the
 idle interval, so the idle line arrives before the server's version string.
 Passes when `ssh -v` logs `kex_exchange_identification: banner line 1:
-serial-sshd: waiting for SSH version 2+ client banner.`, then
+osashcom: waiting for SSH version 2+ client banner.`, then
 `Remote protocol version 2.0`, then `DELAYED_BANNER_OK`.
 
-**Client while the service is stopped**: `systemctl stop serial-sshd@ttyS1`,
+**Client while the service is stopped**: `systemctl stop osashcom@ttyS1`,
 an attempt, `systemctl start`. Passes when the attempt fails with
 `Connection timed out during banner exchange` (about 15 s; its banner was
 flushed when the port is reopened) and the next attempt after `active`
 succeeds.
 
 **Restart during a live session**: `systemctl restart` while
-`ssh 'sleep 40'` runs. Passes when that session ends within a few seconds
-(its sshd is killed) and the next session works at once.
+`ssh 'sleep 40'` runs. Passes when that session ends within a few seconds on
+the VM (its sshd is given EOF and leaves at once; the client's `ssh` gives up
+about 8 s later instead of hanging) and the next session works at once. The
+same holds for `systemctl stop` and for `service osashcom stop`.
+
+**Stop while the client reads nothing**: four downloads share one multiplexed
+ssh connection whose ProxyCommand is `contrib/tests/stall-proxy.py`, with
+`PIDFILE=/tmp/stall.pid LOG=/tmp/stall.log` in its environment:
+`ssh -M -S /tmp/mux -o ControlPersist=yes -f -N root@ocvm`, then
+`ssh -S /tmp/mux root@ocvm 'head -c 8000000 /dev/zero' >/dev/null` four
+times in the background. The connector relays like `vbox-comconn` but stops
+reading after 64 KiB. One channel alone would not block the port, since its
+2 MB of window fit into the socket buffers before the guest is; four do not.
+Once the `tx` counter in `/proc/tty/driver/serial` stands still,
+`systemctl restart osashcom@ttyS1` through the console. Passes when the
+restart takes about 5 s and the journal shows `Received Terminated, stopping.`,
+five seconds later `the client stopped taking data, dropping what is left`,
+then `sshd exited`, with the new instance `waiting for a client` right behind,
+and the next session works. Then `kill -USR2 $(cat /tmp/stall.pid)`: the
+connector reads what is left and closes the connection only after the new
+instance's idle line has arrived (as in the `keepalive` test), and the
+multiplexed ssh ends. With a plain `close()` of the port this restart took
+35 s instead: the drain's 5 s and 30 s in the kernel's wait for its transmit
+buffer. A client that trickles instead cannot be shown this way: VirtualBox
+writes to its client again only after about half a megabyte has left its
+socket, because `DrvTCP` waits for the socket to report room, which Linux does
+once the free space is at least half the queued data (about 465 KB of the
+2.6 MB send buffer it had). So `kill -USR1` with a small `RESUME` ends in the
+same five seconds, while `RESUME=1048576:3` in the connector's environment
+lets the first burst, two seconds into the stop, finish the drain: the
+restart takes 3.7 s and no `dropping` line appears. A drain that goes on
+because the port keeps taking a little cannot be had through VirtualBox, only
+on a pty.
 
 **Reboot with a stale VirtualBox connection** (the "port dead after boot"
 case): with the service stopped, a raw TCP client sends data and disconnects;
@@ -78,7 +125,7 @@ shows one short-lived bogus sshd (`Bad packet length 1397966893`, exit within
 10 ms) before the real client's session; that is expected.
 
 **By hand**: `socat -,cfmakeraw,escape=0xf tcp:localhost:2331` shows
-`serial-sshd: waiting for SSH version 2+ client banner.` within 8 s, and
+`osashcom: waiting for SSH version 2+ client banner.` within 8 s, and
 ssh works after it is closed.
 
 **Unshaped bulk upload** (negative, expected to fail): `vbox-comconn --ospeed 0`

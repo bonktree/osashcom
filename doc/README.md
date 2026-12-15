@@ -28,12 +28,13 @@ Nevertheless, we believe it might be useful in other environments.
 
 ## The sshd broker
 
-`bin/serial-sshd` (guest, run by `serial-sshd@.service`):
+`osashcom` (guest, run by `osashcom@.service`; `doc/osashcom.md` has the design):
 
 * keeps the port permanently open in raw mode, so nothing is flushed behind its
   back and VirtualBox notices client disconnects (fixes 1);
-* transmits the line `serial-sshd: waiting for SSH version 2+ banner.` to the port
-  when it starts waiting and again every 8 s. The periodic write is what makes
+* transmits the line `osashcom: waiting for SSH version 2+ client banner.` to the
+  port after a second of silence, then after two, four and every 8 s. The
+  periodic write is what makes
   VirtualBox reap a connection left over from before a reboot (fixes 1), and
   someone who connected by hand (`socat - tcp:localhost:2331`) sees what is
   listening. ssh ignores such lines before the version string (RFC 4253 allows
@@ -53,22 +54,34 @@ The termios mode it applies to the port is documented in `doc/termios-mode.md`.
 
 Consider the serial port device we are running on is `/dev/ttyS1`.
 
-The following commands are sufficient:
+`meson` builds the program and installs it with its unit, its SysV script and its
+sysconfig file (`/usr/local/bin/osashcom`, `/etc/systemd/system/osashcom@.service`,
+`/etc/init.d/osashcom`, `/etc/sysconfig/osashcom`):
 
-    install -m755 bin/serial-sshd $DESTDIR/usr/local/bin/serial-sshd
-    install -m644 etc/systemd/system/serial-sshd@.service $DESTDIR/etc/systemd/system/serial-sshd@.service
+    meson setup build && meson compile -C build && meson install -C build
     systemctl daemon-reload
-    systemctl enable --now serial-sshd@ttyS1
+    systemctl enable --now osashcom@ttyS1
+
+Without meson, `doc/osashcom.md` shows how to build the program with a bare
+`cc`; the files are then installed by hand:
+
+    install -m755 osashcom $DESTDIR/usr/local/bin/osashcom
+    install -m644 etc/systemd/system/osashcom@.service $DESTDIR/etc/systemd/system/osashcom@.service
 
 Alternatively, on machines not governed by systemd:
 
-    install -m755 etc/init.d/serial-sshd /etc/init.d/serial-sshd
-    install -m644 etc/sysconfig/serial-sshd /etc/sysconfig/serial-sshd
-    chkconfig --add serial-sshd      # or: service serial-sshd start
+    install -m755 etc/init.d/osashcom /etc/init.d/osashcom
+    install -m644 etc/sysconfig/osashcom /etc/sysconfig/osashcom
+    chkconfig --add osashcom      # or: service osashcom start
+
+Run either the unit or the script for a port, never both; the broker takes an
+advisory lock on the device, so a second instance waits for the first to go.
+`etc/` also carries the unit and the script of the Python prototype that preceded
+`osashcom`, `serial-sshd`, for installations that still run it.
 
 ### Connect to VirtualBox guest from the host
 
-`bin/vbox-comconn` runs on host and is used as the ssh ProxyCommand,
+`contrib/vbox-comconn` runs on host and is used as the ssh ProxyCommand,
 but it is a plain stdio-to-TCP bidirectional relay and carries any protocol.
 
 * ignores the SIGHUP that ssh sends it on exit, so the client's last packets
@@ -97,8 +110,11 @@ ConnectTimeout=10, no known-hosts checks; `VMSSH_HOSTPORT` overrides the
         ProxyCommand /path/to/vbox-comconn localhost 2331
         ConnectTimeout 10
 
-Progress is visible with `journalctl -u serial-sshd@ttyS1 -f` on the VM:
-`waiting for a client`, `client detected, sshd started`, `sshd exited`.
+Progress is visible with `journalctl -u osashcom@ttyS1 -f` on the VM:
+`waiting for a client`, `client detected, sshd started`, `sshd exited`. sshd logs
+through syslog like the system sshd, so its own messages (`Bad packet length`,
+`Accepted publickey`) are under its syslog identity (`journalctl -t sshd`, or
+`/var/log/messages`), not in the unit's journal.
 
 ## Limitations and trivia
 
@@ -110,5 +126,17 @@ Progress is visible with `journalctl -u serial-sshd@ttyS1 -f` on the VM:
   replaces it or the keepalive timeout (about 45 s) expires.
 * A client that connects while the service is being (re)started, or in the first
   second of boot, loses its banner when the port is opened and times out; retry
-  once `systemctl is-active serial-sshd@ttyS1` reports `active`.
+  once `systemctl is-active osashcom@ttyS1` reports `active`.
 * Port forwarding (`-L`, `-R`) and other SSH channels work unchanged.
+* VirtualBox's serial backend is fragile. A client that hangs up while the
+  port is still transmitting to it (a plain `socat` closed in the middle of the
+  idle line, a client killed during a download) makes the backend's I/O thread
+  give up for good: nothing is transmitted any more and every new client is
+  closed at once until the VM is restarted. `osashcom` keeps its idle line out
+  of the worst window (`doc/osashcom.md`) but cannot keep a client from hanging
+  up. The symptom is a frozen `tx` counter in `/proc/tty/driver/serial` with
+  every client refused.
+
+## License
+
+GPL-2.0-or-later; see SPDX headers in every file.

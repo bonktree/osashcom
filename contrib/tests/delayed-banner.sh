@@ -1,7 +1,7 @@
 #!/bin/sh
-# Check that the ssh client tolerates the lines serial-sshd writes while waiting
+# Check that the ssh client tolerates the lines osashcom writes while waiting
 # for a banner: the client's own banner is held back for HOLD seconds (default 9,
-# longer than serial-sshd's idle interval), so at least one such line arrives
+# longer than osashcom's idle interval), so at least one such line arrives
 # before the server's version string. Expected output: several
 # "kex_exchange_identification: banner line N: ..." debug lines, then
 # "Remote protocol version 2.0", then DELAYED_BANNER_OK.

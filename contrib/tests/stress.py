@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Stress tests for serial-sshd (guest) together with vbox-comconn (host).
+"""Stress tests for osashcom (guest) together with vbox-comconn (host).
 
 Every test opens real ssh sessions to the VM through the serial port, i.e. through
 the same path a user takes. Nothing on the VM is changed except for temporary
@@ -26,7 +26,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-COMCONN = os.path.join(ROOT, 'bin', 'vbox-comconn')
+COMCONN = os.path.join(ROOT, 'contrib', 'vbox-comconn')
 SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no',
                '-o', 'UserKnownHostsFile=/dev/null', '-o', 'ConnectTimeout=10',
                '-o', 'LogLevel=ERROR']
@@ -199,7 +199,7 @@ def test_soak(count):
         elif kind == 2:
             command, expected = 'stty -a >/dev/null; echo P%d' % i, 'P%d' % i
         else:
-            command, expected = 'journalctl -u serial-sshd@%s -n 5 --no-pager -q' % args.device, None
+            command, expected = 'journalctl -u %s@%s -n 5 --no-pager -q' % (args.unit, args.device), None
         extra = ['-tt'] if kind == 2 else []
         result = subprocess.run(ssh_base(extra_ssh=extra) + [command], capture_output=True, text=True,
                                 timeout=args.timeout)
@@ -265,7 +265,8 @@ def test_multiplex():
 def test_junk():
     # The garbage must hit the port while no session is active, so it is written by a
     # detached job three seconds after the session that schedules it has ended.
-    journal = 'journalctl -u serial-sshd@%s --no-pager -o cat | grep -c "client detected"' % args.device
+    journal = ('journalctl -u %s@%s --no-pager -o cat | grep -c "client detected, sshd started"'
+               % (args.unit, args.device))
     before = run(journal + '; setsid sh -c "sleep 3; printf \'junk\\nnotssh\\\\x01\\n\' > /dev/ttyS%d" '
                  '>/dev/null 2>&1 &' % args.uart).stdout.strip().split('\n')[-1]
     time.sleep(5)
@@ -281,11 +282,15 @@ def test_keepalive():
         peer = socket.create_connection((args.host, int(args.port)), timeout=5)
         peer.settimeout(12)
         seen = b''
-        while b'waiting for SSH version 2+' not in seen:
+        # Read the whole line and let the serial server finish sending it before
+        # closing: a client that hangs up while the port is still transmitting to
+        # it can take VirtualBox's serial backend down for good (README.md).
+        while b'waiting for SSH version 2+' not in seen or not seen.endswith(b'\r\n'):
             data = peer.recv(4096)
             if not data:
                 break
             seen += data
+        time.sleep(0.3)
         peer.close()
     except OSError:
         seen = b''
@@ -319,6 +324,8 @@ def main():
     parser.add_argument('--port', default='2331', help='TCP port of the serial port (default: 2331)')
     parser.add_argument('--ssh-target', required=True, help='ssh destination, for example root@vm')
     parser.add_argument('--device', default='ttyS1', help='serial device the service runs on (default: ttyS1)')
+    parser.add_argument('--unit', default='osashcom',
+                        help='systemd unit the daemon runs as, the device left off (default: osashcom)')
     parser.add_argument('--uart', type=int, default=1, help='UART index of that device in /proc/tty/driver/serial')
     parser.add_argument('--timeout', type=float, default=300.0, help='per-command timeout in seconds')
     parser.add_argument('--quick', action='store_true', help='smaller payloads and fewer sessions')

@@ -10,6 +10,20 @@ sessions, and on `stop` terminates the wrapper and hangs up the sshd it
 started. The port is configured in `/etc/sysconfig/serial-sshd`
 (`DEVICE=ttyS1`).
 
+`etc/init.d/osashcom` is the same script for `osashcom` (`NAME=osashcom`,
+`DAEMON=/usr/local/bin/osashcom`, config `/etc/sysconfig/osashcom`), the only
+differences being the names and `clean_orphans()`, which looks for the daemon
+itself now (`pgrep -f "^$DAEMON $PORT$"`) instead of the interpreter running
+the prototype. `osashcom`'s script was put through the main checks the same way on 2026-12-16,
+with the unit stopped and the port to itself: `start` shows "[ DONE ]" and the
+pidfile holds the supervisor with `logger -t osashcom` and the daemon as its
+children; `status` says running (rc 0); `start` again says "already running";
+ssh through the instance works with `TERM=dumb`, and the daemon's lines are in
+`/var/log/messages`; `stop` during a live session ends the client's ssh within
+about 7 s and leaves no daemon, supervisor or logger, pidfile or lockfile;
+`status` says stopped (rc 3). `chkconfig`, `condrestart` and the orphan cases
+were not repeated for it.
+
 Actions: `start`, `stop`, `restart`, `condrestart`, `condstop`, `status`.
 
 The init script is tested without taking the serial port away from the

@@ -1,39 +1,32 @@
-# Termios mode set by `serial-sshd`
+# Termios mode set by `osashcom`
 
-`set_port_mode()` is the only place where `serial-sshd` touches
+`port_set_mode()` in `daemon/port.c` is the only place where `osashcom` touches
 the port's line discipline.
 It puts the port into a fully transparent 8-bit mode once, at startup,
 and the port then stays open for the life of the process
 (sessions run over pipes to `sshd -i`, see `README.md`).
 This document explains why every change we make is needed.
 
-```python
-def set_port_mode(fd):
-    mode = termios.tcgetattr(fd)
-    mode[IFLAG] = mode[OFLAG] = mode[LFLAG] = 0
-    mode[CFLAG] &= ~(termios.PARENB | termios.CSIZE)
-    mode[CFLAG] |= termios.CS8
-    mode[CC] = list(mode[CC])
-    mode[CC][termios.VMIN] = 1
-    mode[CC][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSAFLUSH, mode)
+```c
+int port_set_mode(int fd) {
+        struct termios mode;
+        int r;
+
+        r = tcgetattr(fd, &mode);
+        if (r < 0)
+                return -errno;
+
+        mode.c_iflag = mode.c_oflag = mode.c_lflag = 0;
+        mode.c_cflag &= (tcflag_t) ~(PARENB | CSIZE);
+        mode.c_cflag |= CS8;
+        mode.c_cc[VMIN] = 1;
+        mode.c_cc[VTIME] = 0;
+
+        r = tcsetattr(fd, TCSAFLUSH, &mode);
+
+        return r < 0 ? -errno : 0;
+}
 ```
-
-## The open flags (context, not termios)
-
-See Python pseudocode:
-
-```python
-    OPEN_FLAGS = os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK
-    ...
-    fd = os.open(path, OPEN_FLAGS)
-    set_port_mode(fd)
-```
-
-`serial-sshd` opens the device with `O_NONBLOCK`.
-As a result, `read()` and `write()` never block: they return `EAGAIN` when there is nothing to read or when the transmit queue is full.
-The relay loop waits in `select()` instead, so it can serve both directions at once.
-A blocking write to the port (the Linux kernel's 4 KiB transmit buffer is full because the client is not draining) would stop the wrapper from reading, the tty input buffers would fill up and the kernel would start dropping received characters.
 
 ## Why nothing can be inherited
 
@@ -199,11 +192,10 @@ the previous owner left in these two slots.
 
 We pass `TCSAFLUSH` to `tcsetattr()` so that pending output is transmitted and
 pending input is discarded before the new mode takes effect.
-The wrapper takes over the port when nobody is supposed to be connected:
+The broker takes over the port when nobody is supposed to be connected:
 whatever is already queued in the line discipline's read buffer was not
 addressed to the session that is about to start (bytes a client sent while
-the port was closed or between two sshd instances, leftovers of a previous
-session).
+the port was closed, or between two brokers).
 An SSH stream must begin at a packet boundary, so it is
 discarded rather than relayed.
 
@@ -212,45 +204,37 @@ What Linux 6.12 does for `TCSAFLUSH` (`set_termios()` in
 the line discipline's input and echo queues (`n_tty_flush_buffer()` in
 `n_tty.c`), waits for the driver until the transmitter has drained, and only
 then applies the new settings (`tty_set_termios()`).
-`TCIFLUSH`, which
-`read_banner()` calls with `tcflush()` before it starts waiting for each client,
-performs the same reset of the line discipline queues at any time.
 
-Neither call touches the emulated device's own queue, and neither has to. The
+That is the only flush. The prototype called `tcflush(fd, TCIFLUSH)`, which
+performs the same reset of the line discipline queues at any time, each time it
+went back to waiting for a client, to drop the leftovers of the session that had
+just ended. `osashcom` does not: a client that reconnects while the previous
+session is being taken down has its banner in the port already, and a flush at
+that point throws the banner away. The client then waits forever, because the
+idle line keeps arriving and `ssh` tolerates any number of lines before the
+version string. The prototype won that race only by being quick enough at the
+end of a session (`doc/osashcom.md`); the `sessions-nogap` test caught it here.
+Leftovers need no flush: the scanner drops everything that precedes a banner,
+byte by byte.
+
+Neither the flush nor the mode touches the emulated device's own queue, and
+neither has to. The
 serial core reprograms the UART only when `cflag`, the speeds or the break and
 parity input bits change (`uart_set_termios()` in `serial_core.c`), none of which
-`set_port_mode()` alters in the normal case. The device's queue is flushed by the
-register writes of the open path instead (`uart_port_activate()`, run by the
-`os.open()` in `main()` after systemd's `TTYVHangup` shut the port down), so everything a
-client sent before the wrapper was ready is gone at all three levels before the
+`port_set_mode()` alters in the normal case. The device's queue is flushed by the
+register writes of the open path instead (`uart_port_activate()`, run by
+`port_open()` after systemd's `TTYVHangup` shut the port down), so everything a
+client sent before the broker was ready is gone at all three levels before the
 first session starts. A client whose bytes straddle that instant loses them; that
 is the one window in which a client has to retry.
 
-## Resulting mode on the VM
+## Why not `cfmakeraw()`
 
-Measured on `/dev/ttyS1` while the service was running (read-only `tcgetattr`),
-compared with the mode the unit leaves at `ExecStart` at first boot (kernel
-default, then systemd's `TTYReset`):
-
-| Field   | Before `set_port_mode()`                                | After                        |
-|---------|---------------------------------------------------------|------------------------------|
-| `iflag` | `ICRNL \| IXON \| IMAXBEL \| IUTF8` (0x6500)            | 0                            |
-| `oflag` | `OPOST \| ONLCR` (0x5)                                  | 0                            |
-| `cflag` | `CIBAUD=B9600 \| CBAUD=B9600 \| CLOCAL \| HUPCL \| CREAD \| CS8` (0xD0CBD) | unchanged (0xD0CBD) |
-| `lflag` | `ISIG \| ICANON \| IEXTEN \| ECHO \| ECHOE \| ECHOK \| ECHOCTL \| ECHOKE` (0x8A3B) | 0                  |
-| `cc`    | `VMIN=1` (index 6), `VTIME=0` (index 5)                 | unchanged                    |
-| speeds  | 9600 / 9600                                             | unchanged                    |
-
-On a service restart the port already carries the wrapper's mode, so `IXON` is
-absent from the "before" column; everything else is the same.
-
-## Why not `tty.setraw()`
-
-Python's `tty.setraw()` (`cfmakeraw()` in `Lib/tty.py`, 3.14) only clears a fixed list of flags and keeps the rest.
+`cfmakeraw()` only clears a fixed list of flags and keeps the rest.
 On the hardware side the two are equivalent: 8 data bits, no parity, everything else inherited.
-On the software side, `setraw()` keeps, compared with `set_port_mode()`:
+On the software side, `cfmakeraw()` keeps, compared with `port_set_mode()`:
 
-* on input: `IUCLC`, `IMAXBEL`, `IUTF8`;
+* on input: `IGNPAR`, `INPCK`, `IUCLC`, `IXANY`, `IXOFF`, `IMAXBEL`, `IUTF8`;
 * on output: every sub-flag, i.e. `OLCUC`, `OCRNL`, `ONLCR`, `ONOCR`, `ONLRET`, `OFILL`, `OFDEL` and the delay selections;
 * locally: `ECHOPRT`, `FLUSHO`, `PENDIN`, `XCASE`, `EXTPROC`, `ECHOE`, `ECHOK`, `ECHOCTL`, `ECHOKE`, `NOFLSH`, `TOSTOP`;
 Most of these are inert once `ICANON`, `ECHO`, `ISIG`, `IEXTEN`, `IXON` and `OPOST` are off.

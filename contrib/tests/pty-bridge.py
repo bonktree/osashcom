@@ -7,7 +7,7 @@ and bridges a TCP listener on 127.0.0.1:PORT (2341 by default) to the master
 side. One client at a time; a second client is closed immediately, as
 VirtualBox does.
 
-serial-sshd can be pointed at the slave (/etc/sysconfig/serial-sshd: DEVICE=pts/3)
+osashcom can be pointed at the slave (/etc/sysconfig/osashcom: DEVICE=pts/3)
 and restarted any number of times, so the SysV init script can be tested
 without touching the real serial port or the systemd unit that owns it.
 """

@@ -1,0 +1,152 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "compiler.h"
+
+#define PROGRAM_NAME "osashcom"
+#define PROGRAM_VERSION "@PROJECT_VERSION@"
+
+#ifndef SSHD_PATH
+#define SSHD_PATH "/usr/sbin/sshd"
+#endif
+
+/* What main() exits with when the command line is invalid. */
+#define EXIT_INVALIDARGUMENT 2
+
+/* How soon the idle line goes to the port after the broker starts waiting
+ * or after the client sent something, and how long that silence grows to:
+ * the line is written after one second, then after two, four, and every
+ * eight seconds.
+ */
+#define NUDGE_MIN_USEC (1 * USEC_PER_SEC)
+#define NUDGE_INTERVAL_USEC (8 * USEC_PER_SEC)
+/* How long a partial banner may stay silent before it is dropped, and how
+ * long data in flight gets once sshd is through or a stop signal has
+ * arrived: the port gets DRAIN_TIMEOUT_USEC for every write it
+ * still has to take, each write starting that time afresh, but no drain
+ * lasts longer than DRAIN_TOTAL_TIMEOUT_USEC, however much the port takes.
+ */
+#define BANNER_TIMEOUT_USEC (10 * USEC_PER_SEC)
+#define DRAIN_TIMEOUT_USEC (5 * USEC_PER_SEC)
+#define DRAIN_TOTAL_TIMEOUT_USEC (60 * USEC_PER_SEC)
+/* Less when only an idle line is pending: it is not worth a long
+ * stop.
+ */
+#define IDLE_STOP_TIMEOUT_USEC (2 * USEC_PER_SEC)
+
+/* How long sshd gets to leave on its own after EOF, and then after
+ * SIGTERM.
+ */
+#define SSHD_STOP_GRACE_USEC (2 * USEC_PER_SEC)
+#define SSHD_KILL_GRACE_USEC (5 * USEC_PER_SEC)
+
+/* One read from the port or from sshd, and the room kept for each
+ * direction. A relay buffer always has room for a read plus the
+ * longest banner line.
+ */
+#define CHUNK_SIZE (64u * 1024u)
+#define BUFFER_SIZE (128u * 1024u)
+
+typedef uint64_t usec_t;
+
+#define USEC_PER_SEC ((usec_t) 1000000)
+
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+
+static inline usec_t now_usec(void) {
+        struct timespec ts;
+
+        assert(clock_gettime(CLOCK_MONOTONIC, &ts) >= 0);
+
+        return (usec_t) ts.tv_sec * USEC_PER_SEC + (usec_t) ts.tv_nsec / 1000;
+}
+
+/* The earlier of two deadlines; 0 is none. */
+static inline usec_t earliest(usec_t a, usec_t b) {
+        if (a == 0 || (b != 0 && b < a))
+                return b;
+        return a;
+}
+
+static inline int sleep_usec(usec_t usec) {
+        struct timespec ts = {
+                .tv_sec = (time_t) (usec / USEC_PER_SEC),
+                .tv_nsec = (long) (usec % USEC_PER_SEC) * 1000,
+        };
+        int r = intr_retry(nanosleep(&ts, NULL));
+
+        return r < 0 ? -errno : 0;
+}
+
+static inline int fd_nonblock(int fd) {
+        int flags = fcntl(fd, F_GETFL);
+
+        if (flags < 0)
+                return -errno;
+
+        return fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ? -errno : 0;
+}
+
+static inline int fd_cloexec(int fd) {
+        int flags = fcntl(fd, F_GETFD);
+
+        if (flags < 0)
+                return -errno;
+
+        return fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0 ? -errno : 0;
+}
+
+static inline bool poll_one_fd_readable(int fd, int timeout) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+
+        return poll(&pfd, 1, timeout) > 0;
+}
+
+static inline bool fd_readable(int fd) {
+        return poll_one_fd_readable(fd, 0);
+}
+
+/* Store -EBADF to *fd, return the prior descriptor value. */
+static inline int take_fd(int *fd) {
+        int d = *fd;
+
+        *fd = -EBADF;
+        return d;
+}
+
+/* Close *fd.
+ * Leave -EBADF behind, so that a second close is a no-op.
+ */
+static inline void take_fd_close(int *fd) {
+        int d = take_fd(fd);
+        if (d >= 0)
+                close(d);
+}
+
+/* Logging */
+
+#ifdef __GNUC__
+#define _printf_(a, b) __attribute__((format(printf, a, b)))
+#else
+#define _printf_(a, b)
+#endif
+
+void log_full(const char *format, ...) _printf_(1, 2);
+/* Like log_full(), with "%m" telling what the given errno means.
+ * Returns that errno as a negative number, so that "return
+ * log_error_errno(r, ...)" works.
+ */
+int log_full_errno(int error, const char *format, ...) _printf_(2, 3);
+
+#define log_info(...) log_full(__VA_ARGS__)
+#define log_error(...) log_full(__VA_ARGS__)
+#define log_error_errno(error, ...) log_full_errno((error), __VA_ARGS__)
