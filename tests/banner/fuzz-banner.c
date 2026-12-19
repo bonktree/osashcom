@@ -12,8 +12,14 @@
 
 #include "banner.h"
 
-/* Produced by run.sh from banner.re. */
-#include "banner-generated.c"
+/* The scanner re2c generates from banner.re, banner-generated.c, and the
+ * hand-written one in banner.c: meson.build links both instead of this file
+ * including them, so that they are compiled apart. The enumerators are those
+ * of banner.re.
+ */
+enum { ORACLE_NONE, ORACLE_BANNER, ORACLE_NEW_CLIENT };
+
+int oracle_at(const uint8_t *start, const uint8_t *limit, size_t *len);
 
 static uint64_t random_state = 0x243f6a8885a308d3;
 

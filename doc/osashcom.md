@@ -19,6 +19,7 @@ with and the reasons behind its time-outs are recorded here.
 | `daemon/compiler.h` | what the compilers are asked for beyond C99: `TEMP_FAILURE_RETRY()` and `intr_retry()`, `ARRAY_SIZE()`, `assert_cc()` |
 | `tests/test-banner.c` | unit tests of the scanner, `meson test` runs them |
 | `tests/cli.sh` | the command line's diagnostics, `--version` and exit codes, `meson test` runs it |
+| `tests/banner/` | the re2c oracle of the scanner (`banner.re`, `fuzz-banner.c`), which compares the generated scanner with the hand-written one, both linked in and compiled apart; `meson test` runs it as `banner-oracle` where re2c is installed |
 
 Every function that deals with APIs reliant on errno
 returns `0` or a negative errno, as in systemd's code;
@@ -179,14 +180,16 @@ rejects any line before the client's `SSH-` banner, so the stream handed to it
 has to start exactly there, and a server started before the banner is complete
 would miss nothing but might as well not be.
 
-**re2c.** The two patterns as a re2c grammar (`tests/banner-oracle/`)
+**re2c.** The two patterns as a re2c grammar (`tests/banner/banner.re`)
 generate a scanner of about 130 lines of `goto` and `switch`. It is a tokenizer:
 it matches at its cursor, so a search still needs a loop around it, and the real
 work here is to hold back the bytes of a possible banner instead of forwarding
 them to the running sshd, across any read boundary. A generated tokenizer is of
 no help with that, and it would be a build-time dependency. The generated code
-serves as an oracle: `run.sh BUILD-DIR` regenerates it there and compares it
-with the hand-written scanner on random streams; both agree on a million.
+serves as an oracle instead: where re2c is installed, Meson generates it into
+the build directory and runs `tests/banner/fuzz-banner.c` against the
+hand-written scanner on random streams as the `banner-oracle` test; both agree
+on a million.
 
 **The automaton.** `banner_feed()` takes one byte at a time and keeps the
 longest suffix of what it was fed that can still begin a banner, the candidate

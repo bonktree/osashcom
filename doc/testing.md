@@ -12,8 +12,9 @@ the emulated UART.
   `osashcom@ttyS1` enabled and active, root logs in with a key.
 * Host: python3 and the OpenSSH client.
 * The tests that need this VM stay in `contrib/tests/`; `tests/` holds what
-  `meson test` runs without it (the scanner's unit tests and the command
-  line), plus the re2c oracle of the scanner.
+  `meson test` runs without it: the scanner's unit tests, the command line,
+  and `banner-oracle`, which needs re2c and is only set up where it is
+  installed.
 * The VM's root shell is on `localhost:2330`; `contrib/tests/vmconsole.py` drives
   it from a script (`vmconsole.py 'systemctl restart osashcom@ttyS1'`, or
   `--put local remote` to copy a file when the serial link itself is down).
