@@ -15,6 +15,9 @@ conf = configuration_data()
 conf.set('PROJECT_VERSION', meson.project_version())
 
 subdir('daemon')
+# The tests in tests/ include the daemon's headers and the generated osashcom.h.
+daemon_inc = include_directories('daemon')
+root_inc = include_directories('.')
 
 osashcom_h = configure_file(
   input : 'daemon/osashcom.h.in',
@@ -26,37 +29,11 @@ exe = executable(
   'osashcom',
   sources,
   osashcom_h,
-  include_directories : 'daemon',
+  include_directories : daemon_inc,
   install : true,
 )
 
-test('banner',
-  executable('test-banner', 'daemon/banner.c', 'tests/test-banner.c',
-    include_directories : 'daemon'))
-
-# The oracle of the banner scanner: the same two patterns run through re2c,
-# compared with the hand-written automaton on random streams (tests/banner/).
-# re2c is needed for nothing else, so the test is only set up where it is.
-# The two scanners are compiled apart, and stay so even in a build with
-# link-time optimization: what one compiler bug could do to both at once
-# is not what the test is after.
-re2c = find_program('re2c', required : false)
-if re2c.found()
-  oracle = custom_target('banner-generated.c',
-    input : 'tests/banner/banner.re',
-    output : 'banner-generated.c',
-    command : [re2c, '--no-generation-date', '-o', '@OUTPUT@', '@INPUT@'],
-  )
-  test('banner-oracle', executable('fuzz-banner',
-    'tests/banner/fuzz-banner.c', 'daemon/banner.c', oracle,
-    override_options : ['b_lto=false'],
-    include_directories : 'daemon'))
-endif
-summary({'re2c (the banner-oracle test)': re2c.found()}, section : 'Programs', bool_yn : true)
-test('cli', find_program('tests/cli.sh'),
-  args : [exe.full_path(), meson.project_version()],
-  depends : exe
-)
+subdir('tests')
 
 install_data(
   'etc/systemd/system/osashcom@.service',

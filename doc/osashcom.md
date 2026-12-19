@@ -20,6 +20,8 @@ with and the reasons behind its time-outs are recorded here.
 | `tests/test-banner.c` | unit tests of the scanner, `meson test` runs them |
 | `tests/cli.sh` | the command line's diagnostics, `--version` and exit codes, `meson test` runs it |
 | `tests/banner/` | the re2c oracle of the scanner (`banner.re`, `fuzz-banner.c`), which compares the generated scanner with the hand-written one, both linked in and compiled apart; `meson test` runs it as `banner-oracle` where re2c is installed |
+| `tests/meson.build` | the tests `meson test` runs, the root's `meson.build` pulls it in |
+| `tests/test-pty.c`, `tests/sshd-stand-in.c` | the broker over a pty with a stand-in for sshd behind it: a second copy of the broker is built with the stand-in in place of `SSHD_PATH`, and the test plays the client on the other end of the pty, one scenario per test (`pty-*`, doc/testing.md) |
 
 Every function that deals with APIs reliant on errno
 returns `0` or a negative errno, as in systemd's code;

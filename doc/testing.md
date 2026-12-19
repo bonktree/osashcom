@@ -1,10 +1,12 @@
 ## Testing `osashcom`
 
-All tests drive the real thing from the host: ssh sessions through
+The tests with the VM drive the real thing from the host: ssh sessions through
 `contrib/vbox-comconn` (as ProxyCommand, `contrib/vmssh` wraps the command) to the
 VM's serial port, which VirtualBox exposes as a TCP server (`localhost:2331`).
 Nothing is mocked; banners, key exchange, bulk data and the failures all cross
-the emulated UART.
+the emulated UART. That is what they are for: VirtualBox's serial backend and
+a real sshd are theirs to cover. The broker's own behaviour `meson test`
+covers over a pty, without the VM.
 
 ### Example setup
 
@@ -12,9 +14,9 @@ the emulated UART.
   `osashcom@ttyS1` enabled and active, root logs in with a key.
 * Host: python3 and the OpenSSH client.
 * The tests that need this VM stay in `contrib/tests/`; `tests/` holds what
-  `meson test` runs without it: the scanner's unit tests, the command line,
-  and `banner-oracle`, which needs re2c and is only set up where it is
-  installed.
+  `meson test` runs without it (defined in `tests/meson.build`): the scanner's
+  unit tests, the command line, `banner-oracle`, which needs re2c and is only
+  set up where it is installed, and the broker over a pty, below.
 * The VM's root shell is on `localhost:2330`; `contrib/tests/vmconsole.py` drives
   it from a script (`vmconsole.py 'systemctl restart osashcom@ttyS1'`, or
   `--put local remote` to copy a file when the serial link itself is down).
@@ -35,7 +37,7 @@ the emulated UART.
 * Delays in the procedures below are chosen so that the preceding session has
   ended (a session takes about 0.5 s).
 
-### Pass criteria common to all tests
+### Pass criteria common to the VM tests
 
 * every ssh command exits 0 and prints its marker;
 * the guest's serial buffer-overrun counter (`bo` on the UART's line of
@@ -48,7 +50,39 @@ the emulated UART.
 * `journalctl -u osashcom@ttyS1` shows `client detected, sshd started` and
   `sshd exited` for every session and nothing else.
 
-### Automated tests
+### Tests over a pty
+
+`tests/test-pty.c` runs a second copy of the broker, built to start a
+stand-in for sshd (`tests/sshd-stand-in.c`) in place of `/usr/sbin/sshd`, on
+the slave side of a pty. The test is the client on the master side, reads the
+broker's log from its stderr, and sends it its signals. The stand-in says its
+version like sshd, answers `PING` with `PONG`, `COUNT` with the bytes it got
+that were no command, `DATA <kib>` with that many KiB of a byte pattern, and
+ends on `EXIT <code>`; like sshd it is through as soon as the broker closes
+its stdin. One scenario per test, each on a pty of its own:
+
+| Test | Exercises | Passes when |
+|------|-----------|-------------|
+| `pty-sessions` | sessions back to back, sshd's exit status | three PING/PONG sessions and one whose sshd exits with 7: four times `client detected, sshd started`, `sshd exited with status 0` and then `status 7`, `waiting for a client` after each |
+| `pty-junk` | non-SSH input on the idle port | `junk\nnotssh\x01\n` starts nothing; the next banner starts a session, whose sshd saw none of it (`COUNT 0`) |
+| `pty-new-client` | a banner while a session runs | `sshd exited with status 0, new client detected`, then the new session answers PONG |
+| `pty-restart` | a stop during a live session | SIGTERM ends the session and the broker within 2 s with `sshd exited with status 0`; the next instance serves at once |
+| `pty-stopped` | a client while the service is down | the banner that was written before the start begins nothing; a fresh one is served |
+| `pty-stop-idle` | a stop while waiting for a client | `osashcom: stopping.` on the port, and the broker is gone within 1.5 s |
+| `pty-stop-stalled` | a stop while the client reads nothing | exit after 4.5 to 7 s with `the client stopped taking data, dropping what is left` and `sshd exited with status 0`, nothing about a slow client |
+| `pty-drain-slow` | a stop while the client reads 16 KiB every 0.75 s | exit after 5.8 to 30 s with no `dropping` line; the byte pattern lies whole on the port, and all of it, short of what the last read left behind |
+| `pty-idle-line` | the idle line | the first after 0.6 to 1.6 s, the second 1.5 to 2.6 s later, two in all, and a banner that late is a session |
+| `pty-banner-timeout` | a banner that never completes | `discarded an incomplete banner line` after 9 to 12 s, and the next banner is a session |
+
+Run side by side, as Meson does, they take about 10 s. Two things differ from
+a real port: the pty holds about 11 KiB for a reader that stalls, so the
+floods are 2 MiB; and the exclusivity the broker leaves on the slave outlives
+it for as long as the master is open, so `pty-restart` gives the next
+instance a pty of its own.
+
+### Automated tests with the VM
+
+`stress.py` runs these; each takes a session through the emulated UART.
 
 | Test | Exercises | Procedure | Passes when |
 |------|-----------|-----------|-------------|
@@ -66,7 +100,7 @@ the emulated UART.
 | `junk` | non-SSH input on the idle port | 3 s after a session ended a detached job writes `junk\nnotssh\x01\n` to `/dev/ttyS1`; the next session reads the journal | no `client detected` was logged for the garbage |
 | `keepalive`, `keepalive+ssh` | the idle line, and the reaping of a dead client it triggers | a plain TCP client connects and reads; it closes only after the whole line has arrived and a short pause, because a client that hangs up while the port is still sending can take VirtualBox's serial backend down; then ssh | the idle line is seen within about 8 s; ssh works right after that client disconnects |
 
-### Manual tests
+### Manual tests with the VM
 
 **Delayed banner** (`contrib/tests/delayed-banner.sh`): the client's own
 banner is held back for 9 s (`contrib/tests/delay-proxy.py`), longer than the
