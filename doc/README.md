@@ -3,9 +3,10 @@
 The primary use-case for this tool was the VirtualBox `tcpserver` serial port.
 Nevertheless, we believe it might be useful in other environments.
 
-## Common problems we prevent
+## Common issues we prevent
 
-1. VirtualBox refuses new connections after an aborted one.
+1. This one is specific to VirtualBox's `tcpserver`.
+   VirtualBox refuses new connections after an aborted one.
    If a client disconnects while the backend still holds data the guest has not read
    (a client that connected while sshd was down or restarting, or its final packets),
    the backend never notices the disconnect. It keeps the dead connection as "the"
@@ -28,7 +29,7 @@ Nevertheless, we believe it might be useful in other environments.
 
 ## The sshd broker
 
-`osashcom` (guest, run by `osashcom@.service`; `doc/osashcom.md` has the design):
+`osashcom` (runs on the server; `doc/osashcom.md` has the design notes):
 
 * keeps the port permanently open in raw mode, so nothing is flushed behind its
   back and VirtualBox notices client disconnects (fixes 1);
@@ -62,8 +63,8 @@ sysconfig file (`/usr/local/bin/osashcom`, `/etc/systemd/system/osashcom@.servic
     systemctl daemon-reload
     systemctl enable --now osashcom@ttyS1
 
-Without meson, `doc/osashcom.md` shows how to build the program with a bare
-`cc`; the files are then installed by hand:
+Without meson, `doc/osashcom.md` shows how to build the program with a bare `cc`;
+the files are then installed by hand:
 
     install -m755 osashcom $DESTDIR/usr/local/bin/osashcom
     install -m644 etc/systemd/system/osashcom@.service $DESTDIR/etc/systemd/system/osashcom@.service
@@ -155,12 +156,12 @@ Or in `~/.ssh/config`:
 * About 200 KB/s in each direction. With VirtualBox, use a 16750 UART type
   (`VBoxManage modifyvm <vm> --uart-type2 16750`)
   for a 64-byte FIFO and a higher ceiling.
+* Port forwarding (`-L`, `-R`) and other SSH channels work unchanged.
 * A client that vanishes without a trace leaves its session until the next attempt
   replaces it or the keepalive timeout (about 45 s) expires.
 * A client that connects while the service is being (re)started, or in the first
   second of boot, loses its banner when the port is opened and times out; retry
   once `systemctl is-active osashcom@ttyS1` reports `active`.
-* Port forwarding (`-L`, `-R`) and other SSH channels work unchanged.
 * VirtualBox's serial backend is fragile. A client that hangs up while the
   port is still transmitting to it (a plain `socat` closed in the middle of the
   idle line, a client killed during a download) makes the backend's I/O thread
