@@ -11,8 +11,18 @@ if host_machine.system() == 'linux'
   add_project_arguments('-D_GNU_SOURCE', language : 'c')
 endif
 
+fs = import('fs')
+
 conf = configuration_data()
 conf.set('PROJECT_VERSION', meson.project_version())
+# The installed files name the binary under the prefix and the rest under
+# sysconfdir, both of which Meson's options say; sysconfdir may be relative.
+sysconfdir = get_option('sysconfdir')
+if not fs.is_absolute(sysconfdir)
+  sysconfdir = get_option('prefix') / sysconfdir
+endif
+conf.set('PREFIX', get_option('prefix'))
+conf.set('SYSCONFDIR', sysconfdir)
 
 subdir('daemon')
 # The tests in tests/ include the daemon's headers and the generated osashcom.h.
@@ -35,16 +45,4 @@ exe = executable(
 
 subdir('tests')
 
-install_data(
-  'etc/systemd/system/osashcom@.service',
-  install_dir : '/etc/systemd/system',
-)
-install_data(
-  'etc/init.d/osashcom',
-  install_dir : '/etc/init.d',
-  install_mode : 'rwxr-xr-x',
-)
-install_data(
-  'etc/sysconfig/osashcom',
-  install_dir : '/etc/sysconfig',
-)
+subdir('etc')

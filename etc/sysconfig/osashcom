@@ -1,2 +1,3 @@
-# Serial port osashcom listens on (see /etc/init.d/osashcom).
+# Serial port osashcom listens on (see the init script in init.d beside
+# this directory).
 DEVICE=ttyS1

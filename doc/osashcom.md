@@ -17,6 +17,7 @@ with and the reasons behind its time-outs are recorded here.
 | `daemon/io_loop.c` | `read_retry()` and `write_retry()`: `read()` and `write()` that start over after a signal |
 | `daemon/osashcom.h.in` | the header they all include, with the constants and the small helpers; meson turns it into `osashcom.h` at configure time |
 | `daemon/compiler.h` | what the compilers are asked for beyond C99: `TEMP_FAILURE_RETRY()` and `intr_retry()`, `ARRAY_SIZE()`, `assert_cc()` |
+| `etc/` | the systemd unit, the SysV init script and its sysconfig file, the first two as templates; `etc/meson.build` puts the prefix and `sysconfdir` in place of `@PREFIX@` and `@SYSCONFDIR@` and installs the unit under the prefix, the rest under `sysconfdir` |
 | `tests/test-banner.c` | unit tests of the scanner, `meson test` runs them |
 | `tests/cli.sh` | the command line's diagnostics, `--version` and exit codes, `meson test` runs it |
 | `tests/banner/` | the re2c oracle of the scanner (`banner.re`, `fuzz-banner.c`), which compares the generated scanner with the hand-written one, both linked in and compiled apart; `meson test` runs it as `banner-oracle` where re2c is installed |

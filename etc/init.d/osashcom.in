@@ -4,7 +4,7 @@
 #
 # chkconfig: 2345 99 01
 # processname: osashcom
-# config: /etc/sysconfig/osashcom
+# config: @SYSCONFDIR@/sysconfig/osashcom
 # pidfile: /var/run/osashcom.pid
 #
 ### BEGIN INIT INFO
@@ -16,8 +16,8 @@
 # Default-Start: 2 3 4 5
 # Default-Stop: 0 1 6
 # Short-Description: Serial single-connection SSH daemon
-# Description: Runs /usr/local/bin/osashcom on the serial port named in
-#	/etc/sysconfig/osashcom and starts it again one second after it
+# Description: Runs @PREFIX@/bin/osashcom on the serial port named in
+#	@SYSCONFDIR@/sysconfig/osashcom and starts it again one second after it
 #	exits, for as long as the service is considered started. Its output
 #	goes to syslog. Stopping the service terminates the daemon and hangs
 #	up any sshd it started. This is the SysV counterpart of
@@ -31,14 +31,14 @@ WITHOUT_RC_COMPAT=1
 . /etc/init.d/functions
 
 NAME=osashcom
-DAEMON=/usr/local/bin/osashcom
+DAEMON=@PREFIX@/bin/osashcom
 DEVICE=ttyS1
 PIDFILE=/var/run/$NAME.pid
 LOCKFILE=/var/lock/subsys/$NAME
 LOGPIPE=/var/run/$NAME.log
 
 # Source config.
-SourceIfNotEmpty /etc/sysconfig/$NAME
+SourceIfNotEmpty @SYSCONFDIR@/sysconfig/$NAME
 
 case "$DEVICE" in
 /*) PORT="$DEVICE" ;;

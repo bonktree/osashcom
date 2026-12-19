@@ -10,8 +10,9 @@ sessions, and on `stop` terminates the wrapper and hangs up the sshd it
 started. The port is configured in `/etc/sysconfig/serial-sshd`
 (`DEVICE=ttyS1`).
 
-`etc/init.d/osashcom` is the same script for `osashcom` (`NAME=osashcom`,
-`DAEMON=/usr/local/bin/osashcom`, config `/etc/sysconfig/osashcom`), the only
+`etc/init.d/osashcom.in` is the same script for `osashcom` (`NAME=osashcom`,
+`DAEMON=@PREFIX@/bin/osashcom`, config `@SYSCONFDIR@/sysconfig/osashcom`, which
+`etc/meson.build` substitutes), the only
 differences being the names and `clean_orphans()`, which looks for the daemon
 itself now (`pgrep -f "^$DAEMON $PORT$"`) instead of the interpreter running
 the prototype. `osashcom`'s script was put through the main checks the same way on 2026-12-16,

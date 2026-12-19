@@ -81,29 +81,40 @@ The termios mode it applies to the port is documented in `doc/termios-mode.md`.
 Consider the serial port device we are running on is `/dev/ttyS1`.
 
 `meson` builds the program and installs it with its unit, its SysV script and its
-sysconfig file (`/usr/local/bin/osashcom`, `/etc/systemd/system/osashcom@.service`,
-`/etc/init.d/osashcom`, `/etc/sysconfig/osashcom`):
+sysconfig file. Where, the options say: the binary under the prefix
+(`/usr/local/bin/osashcom` by default), the unit under `prefix/lib/systemd/system`,
+and the script with its configuration under `sysconfdir`, which is relative to
+the prefix unless given absolute. `/etc` is what the system expects:
 
-    meson setup build && meson compile -C build && meson install -C build
+    meson setup build --sysconfdir=/etc
+    meson compile -C build && meson install -C build
     systemctl daemon-reload
     systemctl enable --now osashcom@ttyS1
 
-Without meson, `doc/osashcom.md` shows how to build the program with a bare `cc`;
-the files are then installed by hand:
+That puts `/usr/local/bin/osashcom`, `/usr/local/lib/systemd/system/osashcom@.service`,
+`/etc/init.d/osashcom` and `/etc/sysconfig/osashcom` in place; the unit and the
+script name the binary and the configuration by these paths.
 
-    install -m755 osashcom $DESTDIR/usr/local/bin/osashcom
-    install -m644 etc/systemd/system/osashcom@.service $DESTDIR/etc/systemd/system/osashcom@.service
+Without meson, `doc/osashcom.md` shows how to build the program with a bare `cc`;
+the unit and the script are templates, installed by hand with their two
+placeholders replaced:
+
+    prefix=/usr/local; sysconfdir=/etc
+    install -D -m755 osashcom $DESTDIR$prefix/bin/osashcom
+    mkdir -p $DESTDIR$prefix/lib/systemd/system
+    sed "s|@PREFIX@|$prefix|;s|@SYSCONFDIR@|$sysconfdir|" \
+        etc/systemd/system/osashcom@.service.in \
+        > $DESTDIR$prefix/lib/systemd/system/osashcom@.service
 
 Alternatively, on machines not governed by systemd:
 
-    install -m755 etc/init.d/osashcom /etc/init.d/osashcom
+    sed "s|@PREFIX@|$prefix|;s|@SYSCONFDIR@|$sysconfdir|" etc/init.d/osashcom.in \
+        > /etc/init.d/osashcom && chmod 755 /etc/init.d/osashcom
     install -m644 etc/sysconfig/osashcom /etc/sysconfig/osashcom
     chkconfig --add osashcom      # or: service osashcom start
 
 Run either the unit or the script for a port, never both; the broker takes an
 advisory lock on the device, so a second instance waits for the first to go.
-`etc/` also carries the unit and the script of the Python prototype that preceded
-`osashcom`, `serial-sshd`, for installations that still run it.
 
 ### Connect from another machine over a serial cable
 
