@@ -79,15 +79,48 @@ advisory lock on the device, so a second instance waits for the first to go.
 `etc/` also carries the unit and the script of the Python prototype that preceded
 `osashcom`, `serial-sshd`, for installations that still run it.
 
-### Connect to VirtualBox guest from the host
+### Connect from another machine over a serial cable
 
-`contrib/vbox-comconn` runs on host and is used as the ssh ProxyCommand,
-but it is a plain stdio-to-TCP bidirectional relay and carries any protocol.
+`contrib/comconn` is the ssh ProxyCommand for a machine whose serial port is
+wired to the server's: a stdio-to-serial relay that carries any protocol.
 
+    ssh -o ProxyCommand='/path/to/comconn --baud 115200 /dev/ttyS1' \
+        -o ConnectTimeout=10 root@server
+
+* `--baud RATE` sets the speed of the client's port; without it the speed stays
+  as the system configured it (Linux gives `ttyS*` 9600). The server's port
+  keeps the speed it has as well, so both ends have to be set to the same;
+* the port is put in raw 8-bit mode for the run, and the previous mode
+  is restored afterwards, except that `CLOCAL` stays set and `HUPCL` cleared:
+  without `CLOCAL` a line with no carrier signal reads as hung up, and dropping
+  DTR on exit would hang up the server's port where the modem lines are wired;
+* the port is locked for the run, with `flock()` and with `TIOCEXCL`, which
+  also keeps a non-root getty from reopening the port mid-session and is taken
+  back on exit, so a second client on the same port is refused instead of
+  interleaving on the line; to avoid locking and deal with possible consequences,
+  pass the `--no-lock` command line option;
+* until the server's banner comes back, what the line carries is dropped.
+  After a client that died while the server was still sending, that output
+  would otherwise reach ssh ahead of the banner, and the first connection
+  would fail;
 * ignores the SIGHUP that ssh sends it on exit, so the client's last packets
-  (channel close, DISCONNECT) always reach the server. It keeps trying for at
-  most 10 s after ssh is gone; if the VM's port stops taking data it drops the
-  rest and exits instead of holding VirtualBox's single connection forever;
+  (channel close, DISCONNECT) reach the server: what is still in flight is
+  written to the line, which gets at most 5 s to send it (hardware flow
+  control could hold it forever) before the port is released.
+
+### Connect to a VirtualBox guest from the host
+
+`contrib/vbox-comconn` is `comconn` for a VirtualBox serial port configured as
+a TCP server on the host: the same stdio-to-serial relay, with a TCP connection
+in place of the device, and with the port's speed replaced by a rate limit.
+
+    ssh -o ProxyCommand='/path/to/vbox-comconn localhost 2331 --ospeed 393216' \
+        -o ConnectTimeout=10 root@ocvm
+
+* like `comconn`, ignores the SIGHUP that ssh sends it on exit, so the client's
+  last packets always reach the server; if the VM's port stops taking data it
+  drops the rest and exits instead of holding VirtualBox's single connection
+  forever;
 * shapes traffic towards the VM to 196608 bytes/s by default (`--ospeed BYTES`,
   in bytes per second, `0` disables the limit; `--burst BURST`, in bytes, is the
   amount that may go at full speed first, `0` selects its default of 16384).
@@ -99,22 +132,22 @@ but it is a plain stdio-to-TCP bidirectional relay and carries any protocol.
 * `-w`/`--connect-timeout SECONDS` time-bounds the TCP connect (default 10 s).
   See `doc/testing.md` for the stress tests behind these numbers.
 
-    ssh -o ProxyCommand='/path/to/vbox-comconn localhost 2331 --ospeed 393216' \
-        -o ConnectTimeout=10 root@ocvm
+It is useful to wrap that command like the following:
 
-`contrib/vmssh` wraps that command with the default limit (BatchMode,
-ConnectTimeout=10, no known-hosts checks; `VMSSH_HOSTPORT` overrides the
-`localhost 2331` argument string, options included). Or in `~/.ssh/config`:
+    exec timeout "${SSHVM_TIMEOUT:-300}" ssh \
+        -o ProxyCommand="/path/to/vbox-comconn localhost 2331" \
+        -o BatchMode=yes \
+        -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null \
+        -o ConnectTimeout=10 \
+        -o LogLevel=ERROR \
+        "$@"
+
+Or in `~/.ssh/config`:
 
     Host vm
         ProxyCommand /path/to/vbox-comconn localhost 2331
         ConnectTimeout 10
-
-Progress is visible with `journalctl -u osashcom@ttyS1 -f` on the VM:
-`waiting for a client`, `client detected, sshd started`, `sshd exited`. sshd logs
-through syslog like the system sshd, so its own messages (`Bad packet length`,
-`Accepted publickey`) are under its syslog identity (`journalctl -t sshd`, or
-`/var/log/messages`), not in the unit's journal.
 
 ## Limitations and trivia
 

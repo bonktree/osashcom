@@ -1,0 +1,339 @@
+#!/usr/bin/python3
+"""Relay stdin/stdout to a serial port: the ssh ProxyCommand for the end of a
+cable whose other end runs osashcom.
+
+    ssh -o ProxyCommand='comconn /dev/ttyS1' root@server
+
+The port is switched to raw 8-bit mode, the mode osashcom gives its own end:
+nothing is translated in either direction. The speed stays as found unless
+--baud is given; both ends have to agree on it. The port is locked for the run,
+so that two clients cannot talk over each other; --no-lock leaves it to them.
+
+When ssh exits and sends SIGHUP, the bytes still in flight are put on the line,
+and the line is given DRAIN_TIMEOUT seconds to send them.
+
+Until the server's banner comes back, whatever the line carries is dropped.
+The broker keeps a client that vanished without a trace, and what sshd still
+sends to it, until the next client's banner: without this, that output would
+reach ssh ahead of the banner it waits for. An identification line on stdin
+tells ssh from anything else; other input is relayed from the first byte.
+"""
+import argparse
+import errno
+import fcntl
+import os
+import re
+from select import poll, POLLERR, POLLHUP, POLLIN, POLLOUT, POLLNVAL
+from signal import signal, set_wakeup_fd, setitimer, ITIMER_REAL, SIGHUP, SIGALRM, SIGPIPE, SIG_IGN
+import sys
+import termios
+import time
+
+PROG = 'comconn'
+DRAIN_TIMEOUT = 5.0
+
+CHUNK = 65536
+MAX_PENDING = 2 << 20
+# What may be dropped while waiting for the server's banner, its newest bytes.
+# Longer than any line the broker accepts (SSH_MAX_BANNER_LEN, 8192).
+NOISE_MAX = 65536
+
+BANNER = re.compile(rb'SSH-\d+\.\d+[^\r\n]*\r?\n')
+
+
+def uint(text):
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError('expected an integer, got %r' % text)
+    if value < 0:
+        raise argparse.ArgumentTypeError('expected a non-negative integer, got %r' % text)
+    return value
+
+
+def baud_constant(rate):
+    """The termios constant of a line speed in bits per second."""
+    name = 'B%d' % rate
+    if not hasattr(termios, name):
+        raise ValueError('%d is not a line speed this system knows' % rate)
+    return getattr(termios, name)
+
+
+def watch_hangup():
+    """Return the read end of a pipe that receives a byte when SIGHUP arrives.
+
+    ssh sends SIGHUP to its ProxyCommand when it exits and does not wait for
+    the data flow to drain. We add a handler for the signal, but force a timeout
+    of DRAIN_TIMEOUT seconds from that moment on.
+    """
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    os.set_blocking(write_fd, False)
+    set_wakeup_fd(write_fd)
+    signal(SIGHUP, lambda *_: None)
+    return read_fd
+
+
+def wait_ms(deadlines, now):
+    """Milliseconds for poll(): the earliest of the given deadlines, or None."""
+    waits = [max(0.0, deadline - now) for deadline in deadlines if deadline is not None]
+    return None if not waits else max(0, int(min(waits) * 1000))
+
+
+def raw(attrs, baud):
+    """The port's attributes as a transparent pipe: no translation of any kind,
+    8 data bits and no parity, one byte per read. The speed, the stop bits and
+    the flow control stay as found unless baud says otherwise.
+
+    CLOCAL is set and HUPCL cleared: a line without a carrier signal reads as
+    hung up otherwise, and dropping DTR on close would hang up the server's
+    port where the modem lines are wired.
+    """
+    iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
+    cflag &= ~(termios.PARENB | termios.CSIZE)
+    cflag |= termios.CS8
+    if hasattr(termios, 'CLOCAL'):
+        cflag |= termios.CLOCAL
+    if hasattr(termios, 'HUPCL'):
+        cflag &= ~termios.HUPCL
+    if baud:
+        ispeed = ospeed = baud
+    cc[termios.VMIN] = 1
+    cc[termios.VTIME] = 0
+    return [0, 0, cflag, 0, ispeed, ospeed, cc]
+
+
+def exclusive(fd, on):
+    """Refuse (on) or allow again (off) later opens by unprivileged processes,
+    as the broker does at its end. Best effort: the port is served without it,
+    and TIOCNXCL on exit keeps the port usable for whoever comes after us.
+    """
+    request = 'TIOCEXCL' if on else 'TIOCNXCL'
+    if hasattr(termios, request):
+        try:
+            fcntl.ioctl(fd, getattr(termios, request), 0)
+        except OSError:
+            pass
+
+
+def open_port(path, rate, lock):
+    """Open the port, lock it for this process and switch it to raw mode.
+
+    Returns the descriptor and the attributes as found. TCSAFLUSH discards what
+    the other end queued while nobody read the port, an idle line or two.
+
+    The lock is an advisory flock(), which ends with the descriptor, and
+    TIOCEXCL on top of it, which keeps a non-root getty from reopening the port
+    in the middle of a session; close_port() takes the latter back.
+    """
+    baud = baud_constant(rate) if rate else 0
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if lock:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            exclusive(fd, True)
+        saved = termios.tcgetattr(fd)
+        termios.tcsetattr(fd, termios.TCSAFLUSH, raw(saved, baud))
+    except BlockingIOError:
+        os.close(fd)
+        raise
+    except termios.error:
+        if lock:
+            exclusive(fd, False)
+        os.close(fd)
+        raise
+    return fd, saved
+
+
+def close_port(fd, saved, lock):
+    """Put the port back as found, except for CLOCAL and HUPCL (see raw())."""
+    if lock:
+        exclusive(fd, False)
+    saved[2] |= getattr(termios, 'CLOCAL', 0)
+    saved[2] &= ~getattr(termios, 'HUPCL', 0)
+    termios.tcsetattr(fd, termios.TCSANOW, saved)
+    os.close(fd)
+
+
+def drain(fd):
+    """Wait until the line has sent everything written to it: close() would
+    throw away what is still queued. At most DRAIN_TIMEOUT seconds, since
+    hardware flow control can hold a line forever.
+    """
+    def expired(signum, frame):
+        raise TimeoutError
+
+    previous = signal(SIGALRM, expired)
+    setitimer(ITIMER_REAL, DRAIN_TIMEOUT)
+    try:
+        termios.tcdrain(fd)
+    except (OSError, termios.error):
+        pass
+    finally:
+        setitimer(ITIMER_REAL, 0)
+        signal(SIGALRM, previous)
+
+
+def relay(fd, hangup_fd):
+    """Forward stdin to the port and the port to stdout as fast as both take it.
+
+    Once ssh has hung up or closed stdin, the relay has DRAIN_TIMEOUT seconds
+    to put what is still in flight on the line; then the port is released.
+    """
+    pending = bytearray()
+    head = bytearray()
+    noise = bytearray()
+    # None until the first line of stdin is in; then whether the line is
+    # dropped until the server's banner, which is so when ssh is on stdin.
+    filtering = None
+    stdin_open = True
+    line_eof = False
+    stdout_dead = False
+    drain_deadline = None
+    poller = poll()
+    poller.register(hangup_fd, POLLIN)
+    poller.register(0, POLLIN)
+    poller.register(fd, POLLIN)
+
+    def emit(data):
+        nonlocal stdout_dead, drain_deadline
+        if not data or stdout_dead:
+            return
+        try:
+            os.write(1, data)
+        except BrokenPipeError:
+            stdout_dead = True
+            if drain_deadline is None:
+                drain_deadline = time.monotonic() + DRAIN_TIMEOUT
+
+    def from_line(data):
+        """What of the line's data goes on to ssh, see filtering."""
+        nonlocal filtering
+        if filtering is False:
+            return data
+        noise.extend(data)
+        # The banner, when it comes, is the newest of what arrived.
+        if len(noise) > NOISE_MAX:
+            del noise[:len(noise) - NOISE_MAX]
+        if not filtering:
+            return None
+        match = BANNER.search(noise)
+        if not match:
+            return None
+        data = bytes(noise[match.start():])
+        del noise[:]
+        filtering = False
+        return data
+
+    while True:
+        poller.modify(0, POLLIN if stdin_open and len(pending) < MAX_PENDING else 0)
+        poller.modify(fd, 0 if line_eof else POLLIN | (POLLOUT if pending else 0))
+        events = dict(poller.poll(wait_ms([drain_deadline], time.monotonic())))
+        now = time.monotonic()
+        if hangup_fd in events:
+            try:
+                os.read(hangup_fd, 4096)
+            except OSError:
+                pass
+            if drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+        if 0 in events:
+            if events[0] & POLLHUP and drain_deadline is None:
+                drain_deadline = now + DRAIN_TIMEOUT
+            if events[0] & (POLLIN | POLLHUP) and stdin_open and len(pending) < MAX_PENDING:
+                data = os.read(0, min(CHUNK, MAX_PENDING - len(pending)))
+                if not data:
+                    stdin_open = False
+                    if drain_deadline is None:
+                        drain_deadline = now + DRAIN_TIMEOUT
+                elif filtering is not None:
+                    pending += data
+                else:
+                    head += data
+                    if b'\n' in head or len(head) >= NOISE_MAX:
+                        filtering = BANNER.match(head) is not None
+                        pending += head
+                        del head[:]
+                        if not filtering:
+                            emit(bytes(noise))
+                            del noise[:]
+        if fd in events:
+            mask = events[fd]
+            if mask & POLLNVAL:
+                break
+            if mask & (POLLIN | POLLHUP | POLLERR):
+                try:
+                    data = os.read(fd, CHUNK)
+                except BlockingIOError:
+                    data = None
+                except OSError:
+                    data = b''
+                if data == b'':
+                    line_eof = True
+                else:
+                    emit(from_line(data))
+            if mask & POLLOUT and pending:
+                try:
+                    sent = os.write(fd, pending)
+                except BlockingIOError:
+                    sent = 0
+                except OSError:
+                    break
+                del pending[:sent]
+        if not stdin_open and not pending:
+            break
+        if line_eof:
+            break
+        if drain_deadline is not None and now >= drain_deadline:
+            break
+
+    if not line_eof:
+        drain(fd)
+
+
+def main():
+    pa = argparse.ArgumentParser(
+        prog=PROG,
+        description='Relays 8-bit stdin/stdout to a serial port,'
+                    'the other end of which runs osashcom.\n'
+                    'When ssh exits and sends SIGHUP, the bytes still in flight are put '
+                    'on the line, and the line is given at most %g seconds to send them.'
+                    % DRAIN_TIMEOUT)
+    pa.add_argument('device', help='serial port (example: /dev/ttyS1)')
+    pa.add_argument('-b', '--baud', metavar='RATE', type=uint, default=0,
+                    help='line speed in bits per second, a standard rate '
+                         '(default: the speed the port has)')
+    pa.add_argument('--no-lock', action='store_true',
+                    help='do not lock the port, neither with flock() nor with '
+                         'TIOCEXCL, for a line shared with another process')
+    args = pa.parse_args()
+
+    if not args.device.startswith('/'):
+        sys.stderr.write('%s: %s: device path must be absolute.\n' % (PROG, args.device))
+        return 2
+
+    try:
+        fd, saved = open_port(args.device, args.baud, not args.no_lock)
+    except OSError as exc:
+        # The flock() of a running client, or its TIOCEXCL (EBUSY on open).
+        if isinstance(exc, BlockingIOError) or exc.errno == errno.EBUSY:
+            sys.stderr.write('%s: %s is in use by another process\n' % (PROG, args.device))
+            return 255
+        sys.stderr.write('%s: %s: %s\n' % (PROG, args.device, getattr(exc, 'strerror', None) or exc))
+        return 255
+    except (ValueError, termios.error) as exc:
+        sys.stderr.write('%s: %s: %s\n' % (PROG, args.device, getattr(exc, 'strerror', None) or exc))
+        return 255
+
+    signal(SIGPIPE, SIG_IGN)
+    hangup_fd = watch_hangup()
+    os.set_blocking(0, False)
+    try:
+        relay(fd, hangup_fd)
+    finally:
+        close_port(fd, saved, not args.no_lock)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
