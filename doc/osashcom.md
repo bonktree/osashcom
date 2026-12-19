@@ -188,8 +188,9 @@ them to the running sshd, across any read boundary. A generated tokenizer is of
 no help with that, and it would be a build-time dependency. The generated code
 serves as an oracle instead: where re2c is installed, Meson generates it into
 the build directory and runs `tests/banner/fuzz-banner.c` against the
-hand-written scanner on random streams as the `banner-oracle` test; both agree
-on a million.
+hand-written scanner as the `banner-oracle` test, on random streams two in
+three of which carry a whole or a damaged banner line at a random offset;
+both agree on five million.
 
 **The automaton.** `banner_feed()` takes one byte at a time and keeps the
 longest suffix of what it was fed that can still begin a banner, the candidate

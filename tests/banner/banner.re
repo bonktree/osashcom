@@ -14,15 +14,19 @@ typedef uint8_t YYCTYPE;
 
 enum { ORACLE_NONE, ORACLE_BANNER, ORACLE_NEW_CLIENT };
 
-/* The input is complete, so there is nothing to refill from. */
+/* The input is complete, so there is nothing to refill from. re2c asks
+ * for more before it has made up its mind, also when a line ends right
+ * at the limit; the byte after the limit is there for that.
+ */
 #define YYFILL(n) { (void) (n); return ORACLE_NONE; }
 
 /* Which of the two patterns matches at start, and how long the
- * match is.
+ * match is. [start, limit) is the input; the byte at limit is read
+ * as lookahead, so it has to be there, and it must not be a newline.
  */
 int oracle_at(const uint8_t *start, const uint8_t *limit, size_t *len) {
         const uint8_t *YYCURSOR = start;
-        const uint8_t *YYLIMIT = limit;
+        const uint8_t *YYLIMIT = limit + 1;
         const uint8_t *YYMARKER;
 
         /*!re2c
