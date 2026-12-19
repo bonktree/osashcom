@@ -1,6 +1,31 @@
 # Reliable SSH over a serial port
 
-The primary use-case for this tool was the VirtualBox `tcpserver` serial port.
+## Problem statement
+
+Imagine a machine has a serial port, transmitting and receiving bits at a fixed rate,
+as its only interface to the outside world. There are no network interfaces, or they
+might be unavailable, or not be designated as part of the management plane, or reserved
+for a different occasion.
+
+It is usual to run plain console services over such links, where basic chars (< 0x7F)
+have their ASCII meaning (e. g. the control characters, like backspace, `LF`, `CR`, `BEL`...
+are used for typesetting), and 0x80-0xFF byte values have undefined interpretation.
+Fortunately, for almost 30 years as of today everyone's been enjoying SSH, with
+transport encryption, server authentication, client authorisation, data channels,
+window width & height signaling, hangup/disconnection signaling and other comfort.
+
+SSH has no inherent reliance on TCP, IP or other communication services;
+_it only requires a single bidirectional reliable 8-bit safe data forwarding mechanism._
+In many environments it is easy now to turn a serial port into a pipe for bytes,
+so octets are sent and received unmodified. So if both ends are ready to talk SSH
+over the serial connection, _they can_!
+
+Thankfully, the most popular SSH client today, `ssh(1)` from OpenSSH,
+supports "proxy commands": instead of `22/tcp`, it talks to standard input
+and reads from standard output of a subprocess over two unidirectional unnamed pipes.
+Now this is a recipe for success.
+
+The primary use-case for this tool was originally the VirtualBox `tcpserver` serial port.
 Nevertheless, we believe it might be useful in other environments.
 
 ## Common issues we prevent
