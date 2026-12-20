@@ -2,7 +2,7 @@ project(
   'osashcom',
   'c',
   meson_version : '>= 1.3.0',
-  version : '0.4',
+  version : '0.5',
   license : 'GPL-2.0-or-later',
   default_options : ['warning_level=2', 'c_std=c99', 'werror=true'],
 )
