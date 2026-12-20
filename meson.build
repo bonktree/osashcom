@@ -46,3 +46,5 @@ exe = executable(
 subdir('tests')
 
 subdir('etc')
+
+subdir('doc/man')

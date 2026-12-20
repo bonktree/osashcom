@@ -11,7 +11,7 @@ again.
     python3 contrib/tests/stress.py --load          # also load the guest CPU
     python3 contrib/tests/stress.py tests...        # run only the named tests
 
-Tests that need a reboot or a stopped service are described in doc/testing.md
+Tests that need a reboot or a stopped service are described in doc/testing.rst
 and are not part of this runner.
 """
 import argparse
@@ -284,7 +284,7 @@ def test_keepalive():
         seen = b''
         # Read the whole line and let the serial server finish sending it before
         # closing: a client that hangs up while the port is still transmitting to
-        # it can take VirtualBox's serial backend down for good (README.md).
+        # it can take VirtualBox's serial backend down for good (README.rst).
         while b'waiting for SSH version 2+' not in seen or not seen.endswith(b'\r\n'):
             data = peer.recv(4096)
             if not data:

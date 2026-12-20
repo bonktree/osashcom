@@ -1,5 +1,5 @@
 # In addition to this, there also are integration tests
-# that require external setups (see doc/testing.md).
+# that require external setups (see doc/testing.rst).
 
 test('banner', executable('test-banner', 'test-banner.c', '../daemon/banner.c',
   include_directories : daemon_inc))

@@ -2,6 +2,7 @@
 
 [Unit]
 Description=Serial single-connection SSH daemon on %I
+Documentation=man:osashcom(8)
 Documentation=man:sshd(8)
 Documentation=https://0pointer.de/blog/projects/serial-console.html
 BindsTo=dev-%i.device

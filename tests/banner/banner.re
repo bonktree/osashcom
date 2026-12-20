@@ -4,7 +4,7 @@
  * run through re2c instead of the hand-written automaton. meson.build
  * generates banner-generated.c from it where re2c is installed and links
  * it into the banner-oracle test next to the hand-written scanner, which
- * the test compares it with; see doc/osashcom.md.
+ * the test compares it with; see doc/osashcom.rst.
  */
 
 #include <stddef.h>

@@ -5,7 +5,7 @@ forward what goes to the VM as it comes, but stop reading from the server
 once STALL_AFTER bytes (default 65536) have arrived.
 
 Used to stop osashcom while the serial port cannot take data and the broker
-holds some of it (doc/testing.md). Like contrib/vbox-comconn, it shapes what
+holds some of it (doc/testing.rst). Like contrib/vbox-comconn, it shapes what
 goes to the VM, ignores the SIGHUP that ssh sends it and lets what is in
 flight through after ssh is gone.
 

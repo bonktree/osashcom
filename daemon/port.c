@@ -36,7 +36,7 @@ int port_open(const char *path, int signal_fd) {
         }
 
         /* Try to refuse later opens by unprivileged processes;
-         * see doc/osashcom.md.
+         * see doc/osashcom.rst.
          * TIOCEXCL only keeps unprivileged processes
          * out, and it only lasts until the last close.
          */
@@ -84,7 +84,7 @@ int port_set_mode(int fd) {
                 return -errno;
 
         /* Nothing of what the port had before can be trusted to be transparent
-         * (doc/termios-mode.md), so the software flags are cleared outright
+         * (doc/termios-mode.rst), so the software flags are cleared outright
          * and the character framing is fixed; the baud rate is untouched.
          */
         mode.c_iflag = mode.c_oflag = mode.c_lflag = 0;
