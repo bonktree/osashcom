@@ -222,6 +222,47 @@ int main(int argc, char *argv[]) {
                            banner_scanner_line_len(&run.scanner), "SSH-2.0-y\n", 10));
         }
 
+        /* A pending candidate handed over as data comes back once, whole, and
+         * the scanner goes on from the first state; nothing pending, nothing
+         * comes back.
+         */
+        {
+                Run run;
+                size_t len;
+
+                run_init(&run, true);
+                banner_scanner_flush(&run.scanner);
+                CHECK(banner_scanner_data_len(&run.scanner) == 0);
+
+                run_input(&run, "abSSH-2.0", 9);
+                CHECK(banner_scanner_pending(&run.scanner) == 7);
+                banner_scanner_flush(&run.scanner);
+                len = banner_scanner_data_len(&run.scanner);
+                CHECK(len == 7 && banner_scanner_pending(&run.scanner) == 0);
+                memcpy(run.data + run.data_len, banner_scanner_data(&run.scanner), len);
+                run.data_len += len;
+                run_input(&run, "xSSH-2.0-y\n", 11);
+                CHECK(run.matched);
+                CHECK(same(run.data, run.data_len, "abSSH-2.0x", 10));
+        }
+
+        /* The grace: twice a longest banner at the line speed, within its bounds. */
+        CHECK(banner_grace(0, false) == BANNER_GRACE_MAX_USEC);
+        CHECK(banner_grace(4800, false) == BANNER_GRACE_MAX_USEC);
+        CHECK(banner_grace(9600, false) == BANNER_GRACE_MAX_USEC);
+        CHECK(banner_grace(19200, false) == UINT64_C(265625));
+        CHECK(banner_grace(38400, false) == UINT64_C(132812));
+        CHECK(banner_grace(57600, false) == UINT64_C(88541));
+        CHECK(banner_grace(115200, false) == BANNER_GRACE_MIN_USEC);
+        CHECK(banner_grace(4000000, false) == BANNER_GRACE_MIN_USEC);
+
+        /* The same in a VirtualBox guest, cut short. */
+        CHECK(banner_grace(0, true) == BANNER_GRACE_VBOX_MAX_USEC);
+        CHECK(banner_grace(9600, true) == BANNER_GRACE_VBOX_MAX_USEC);
+        CHECK(banner_grace(38400, true) == BANNER_GRACE_VBOX_MAX_USEC);
+        CHECK(banner_grace(57600, true) == UINT64_C(88541));
+        CHECK(banner_grace(115200, true) == BANNER_GRACE_MIN_USEC);
+
         /* The length cap: a line as long as sshd accepts is a banner, a
          * longer one is data.
          */

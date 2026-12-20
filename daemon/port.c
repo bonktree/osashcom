@@ -99,6 +99,50 @@ int port_set_mode(int fd) {
         return 0;
 }
 
+/* What tcgetattr() reports as the line speed, in bits per second; 0 for a
+ * port that hangs up (B0) or names a speed that is not one of these.
+ */
+static unsigned long bits_per_second(speed_t speed) {
+        static const struct {
+                speed_t code;
+                unsigned long bits;
+        } rates[] = {
+                { B50, 50 },       { B75, 75 },       { B110, 110 },     { B134, 134 },
+                { B150, 150 },     { B200, 200 },     { B300, 300 },     { B600, 600 },
+                { B1200, 1200 },   { B1800, 1800 },   { B2400, 2400 },   { B4800, 4800 },
+                { B9600, 9600 },   { B19200, 19200 }, { B38400, 38400 },
+#ifdef B57600
+                { B57600, 57600 },
+#endif
+#ifdef B115200
+                { B115200, 115200 },
+#endif
+#ifdef B230400
+                { B230400, 230400 },
+#endif
+#ifdef B460800
+                { B460800, 460800 },
+#endif
+#ifdef B921600
+                { B921600, 921600 },
+#endif
+        };
+
+        for (size_t i = 0; i < ARRAY_SIZE(rates); i++)
+                if (rates[i].code == speed)
+                        return rates[i].bits;
+        return 0;
+}
+
+unsigned long port_speed(int fd) {
+        struct termios mode;
+
+        if (intr_retry(tcgetattr(fd, &mode)) < 0)
+                return 0;
+
+        return bits_per_second(cfgetispeed(&mode));
+}
+
 void port_oflush(int fd) {
         (void) tcflush(fd, TCOFLUSH);
 }

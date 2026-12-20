@@ -33,8 +33,9 @@
 #endif
 
 /* The broker's own headers: its constants and small helpers, among them
- * the clock, and ARRAY_SIZE().
+ * the clock, and ARRAY_SIZE(); and the bounds of the banner grace.
  */
+#include "banner.h"
 #include "compiler.h"
 #include "osashcom.h"
 
@@ -647,6 +648,54 @@ static void run_banner_timeout(const char *path) {
               "no session after the discarded banner");
 }
 
+/* Bytes that can begin a banner at the end of what the client sent are
+ * held back from sshd for a new client's sake, but no longer than the
+ * banner grace once the port is silent (twice a longest banner at the
+ * 38400 baud a pty reports, 133 ms): a banner comes in one go,
+ * and behind a packet of the running client's sshd waits for its last
+ * byte. The stand-in notes a line it has only partly received.
+ */
+static void run_banner_grace(const char *path) {
+        usec_t began, took;
+
+        start_broker(path, NULL);
+        open_session("PING\n");
+        check(expect_port("PONG\n", 5 * USEC_PER_SEC, NULL), "no PONG");
+
+        /* The tail of a packet: with sshd within the grace. */
+        began = now_usec();
+        check(send("AAAAAS") == 0, "writing the tail: %s", strerror(errno));
+        check(expect_log("\nsshd-stand-in: partial line 6\n", 3 * USEC_PER_SEC),
+              "the byte that can begin a banner stayed behind");
+        took = now_usec() - began;
+        check(took >= BANNER_GRACE_MIN_USEC / 2 && took <= BANNER_GRACE_MAX_USEC + USEC_PER_SEC,
+              "the last byte was passed on after %.0f ms, %d to %d ms expected",
+              (double) took / 1e3, (int) (BANNER_GRACE_MIN_USEC / 1000),
+              (int) (BANNER_GRACE_MAX_USEC / 1000));
+
+        /* A banner in two parts, within the grace, is a new client all the same. */
+        check(send("SSH-2.0") == 0, "writing the first part: %s", strerror(errno));
+        sleep_usec(BANNER_GRACE_MIN_USEC / 2);
+        check(send("-late\r\n") == 0, "writing the rest of the banner: %s", strerror(errno));
+        check(send("PING\n") == 0, "writing PING: %s", strerror(errno));
+        check(expect_log("sshd exited with status 0, new client detected", 5 * USEC_PER_SEC),
+              "a banner in two parts was not taken for a new client");
+        check(expect_log("client detected, sshd started", 5 * USEC_PER_SEC),
+              "no session for the new client");
+        check(expect_port(server_banner, 5 * USEC_PER_SEC, NULL) &&
+              expect_port("PONG\n", 5 * USEC_PER_SEC, NULL),
+              "the new session did not answer");
+
+        /* A candidate that is not completed within the grace is data. */
+        check(send("SSH-2.0") == 0, "writing the candidate: %s", strerror(errno));
+        check(expect_log("\nsshd-stand-in: partial line 7\n", 3 * USEC_PER_SEC),
+              "the candidate stayed behind past the grace");
+        check(send("x\n") == 0, "writing x: %s", strerror(errno));
+        check(send("COUNT\n") == 0, "writing COUNT: %s", strerror(errno));
+        check(expect_port("COUNT 9\n", 5 * USEC_PER_SEC, NULL),
+              "the candidate given up did not reach sshd as data");
+}
+
 static const struct {
         const char *name;
         void (*run)(const char *broker_path);
@@ -662,6 +711,7 @@ static const struct {
         { "drain-slow", run_drain_slow },
         { "idle-line", run_idle_line },
         { "banner-timeout", run_banner_timeout },
+        { "banner-grace", run_banner_grace },
 };
 
 int main(int argc, char *argv[]) {

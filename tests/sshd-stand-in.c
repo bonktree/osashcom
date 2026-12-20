@@ -16,8 +16,9 @@
  *
  * On the broker's stderr, which the test reads as the broker's log, it
  * notes the command line it was given, when its output is stuck for want
- * of a reader ("blocked"), and on its way out how much of the pattern
- * went out.
+ * of a reader ("blocked"), a line it has only partly received ("partial
+ * line"), which shows when the broker held bytes back, and on its way
+ * out how much of the pattern went out.
  */
 
 #include <errno.h>
@@ -185,6 +186,12 @@ int main(int argc, char *argv[]) {
                                         counted += line_len + 1;
                                 line_len = 0;
                         }
+
+                        /* For a test of what the broker held back: a line that
+                         * is only partly in.
+                         */
+                        if (line_len > 0)
+                                note_count("partial line", line_len);
                 }
         }
 }

@@ -15,8 +15,9 @@ covers over a pty, without the VM.
 * Host: python3 and the OpenSSH client.
 * The tests that need this VM stay in `contrib/tests/`; `tests/` holds what
   `meson test` runs without it (defined in `tests/meson.build`): the scanner's
-  unit tests, the command line, `banner-oracle`, which needs re2c and is only
-  set up where it is installed, and the broker over a pty, below.
+  unit tests, those of the VirtualBox detection, the command line,
+  `banner-oracle`, which needs re2c and is only set up where it is installed,
+  and the broker over a pty, below.
 * The VM's root shell is on `localhost:2330`; `contrib/tests/vmconsole.py` drives
   it from a script (`vmconsole.py 'systemctl restart osashcom@ttyS1'`, or
   `--put local remote` to copy a file when the serial link itself is down).
@@ -74,6 +75,7 @@ its stdin. One scenario per test, each on a pty of its own:
 | `pty-drain-slow` | a stop while the client reads 16 KiB every 0.75 s | exit after 5.8 to 30 s with no `dropping` line; the byte pattern lies whole on the port, and all of it, short of what the last read left behind |
 | `pty-idle-line` | the idle line | the first after 0.6 to 1.6 s, the second 1.5 to 2.6 s later, two in all, and a banner that late is a session |
 | `pty-banner-timeout` | a banner that never completes | `discarded an incomplete banner line` after 9 to 12 s, and the next banner is a session |
+| `pty-banner-grace` | a packet ending in a byte that can begin a banner | the byte is with sshd 25 ms to 1.5 s after the port fell silent (the stand-in notes `partial line 6`); a banner in two parts 25 ms apart is a new client all the same; a candidate not completed within the grace is data (`COUNT 9`) |
 
 Run side by side, as Meson does, they take about 10 s. Two things differ from
 a real port: the pty holds about 11 KiB for a reader that stalls, so the

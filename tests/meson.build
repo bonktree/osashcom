@@ -4,6 +4,9 @@
 test('banner', executable('test-banner', 'test-banner.c', '../daemon/banner.c',
   include_directories : daemon_inc))
 
+test('virt', executable('test-virt', 'test-virt.c', '../daemon/virt.c',
+  include_directories : daemon_inc))
+
 test('cli', find_program('cli.sh'),
   args : [exe.full_path(), meson.project_version()],
   depends : exe
@@ -41,9 +44,9 @@ pty_broker = executable('osashcom-under-test', sources, osashcom_h,
   include_directories : [daemon_inc, root_inc])
 test_pty = executable('test-pty', 'test-pty.c',
   include_directories : [daemon_inc, root_inc])
-foreach scenario : ['banner-timeout', 'drain-slow', 'idle-line', 'junk', 'new-client',
-                    'restart', 'sessions', 'sshd-arguments', 'stop-idle', 'stop-stalled',
-                    'stopped']
+foreach scenario : ['banner-grace', 'banner-timeout', 'drain-slow', 'idle-line', 'junk',
+                    'new-client', 'restart', 'sessions', 'sshd-arguments', 'stop-idle',
+                    'stop-stalled', 'stopped']
   test('pty-' + scenario, test_pty,
     args : [pty_broker.full_path(), scenario],
     depends : [pty_broker, stand_in],

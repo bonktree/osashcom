@@ -10,6 +10,7 @@
 #include "osashcom.h"
 #include "port.h"
 #include "sshd.h"
+#include "virt.h"
 
 static const uint8_t nudge_line[] =
         "\r\n" PROGRAM_NAME ": waiting for SSH version 2+ client banner.\r\n";
@@ -40,6 +41,10 @@ typedef struct relay {
          */
         usec_t drain_deadline;
         usec_t drain_until;
+        /* How long bytes that can still begin a banner are held back from
+         * sshd once the port is silent, see banner_grace().
+         */
+        usec_t banner_grace;
 
         /* From the client, waiting for sshd. */
         uint8_t to_server[BUFFER_SIZE];
@@ -396,6 +401,10 @@ static int relay_wait_for_banner(Relay *r) {
  * stopping, negative on error.
  */
 static int relay_session(Relay *r) {
+        /* When a candidate for a banner that is still pending is given up,
+         * see below; 0 while nothing is pending.
+         */
+        usec_t banner_deadline = 0;
         int res = 0;
 
         r->eof = false;
@@ -403,6 +412,23 @@ static int relay_session(Relay *r) {
         r->drain_until = 0;
 
         for (;;) {
+                size_t len;
+                usec_t now = now_usec();
+                int n;
+
+                /* Bytes that can still begin a new client's banner are held back
+                 * from sshd until more decide; once the port has stayed silent for
+                 * the banner grace behind them, they are the tail of a packet of
+                 * the running client's, which sshd is waiting for: a banner comes
+                 * in one go. Passed on as data.
+                 */
+                if (banner_deadline != 0 && now >= banner_deadline) {
+                        banner_scanner_flush(&r->scan);
+                        relay_to_server(r, banner_scanner_data(&r->scan),
+                                        banner_scanner_data_len(&r->scan));
+                        banner_deadline = 0;
+                }
+
                 /* A side is read only when its buffer can take a whole read, so
                  * that a candidate banner always fits behind the data in front of
                  * it.
@@ -417,16 +443,12 @@ static int relay_session(Relay *r) {
                         { .fd = r->sshd.out_r, .events = POLLIN },
                         { .fd = r->sshd.in_w },
                 };
-                size_t len;
-                usec_t now;
-                int n;
 
                 if (r->eof && r->to_client_len == 0) {
                         /* sshd is through and the client has everything it sent. */
                         sshd_stop(&r->sshd, NULL);
                         return r->stopping ? 0 : 1;
                 }
-                now = now_usec();
                 if (r->drain_deadline != 0 && now >= r->drain_deadline) {
                         /* Either the port has taken nothing for a while, or it takes
                          * data but will not be done in time.
@@ -454,7 +476,8 @@ static int relay_session(Relay *r) {
                         r->sshd.in_w >= 0 && r->to_server_len > 0 && !r->eof && !r->stopping ?
                         POLLOUT : 0;
 
-                n = poll(fds, ARRAY_SIZE(fds), timeout_ms(r->drain_deadline));
+                n = poll(fds, ARRAY_SIZE(fds),
+                         timeout_ms(earliest(r->drain_deadline, banner_deadline)));
                 if (n < 0) {
                         if (errno == EINTR)
                                 continue;
@@ -520,6 +543,9 @@ static int relay_session(Relay *r) {
                                 if (result == BANNER_MATCH)
                                         break;
                         }
+                        if (len > 0)
+                                banner_deadline = banner_scanner_pending(&r->scan) > 0 ?
+                                        now_usec() + r->banner_grace : 0;
                         if (i == len)
                                 continue;
 
@@ -533,6 +559,7 @@ static int relay_session(Relay *r) {
                                 /* Nobody to serve this client either. */
                                 return 1;
                         relay_preface(r, i + 1, len);
+                        banner_deadline = 0;
                 }
         }
 
@@ -552,6 +579,7 @@ int relay_run(int port, int signal_fd, const char *path,
         relay->signal_fd = signal_fd;
         relay->path = path;
         relay->sshd = (Sshd) SSHD_NONE;
+        relay->banner_grace = banner_grace(port_speed(port), virt_in_virtualbox());
 
         res = sshd_set_command(&relay->sshd, sshd_argv, sshd_argc);
         if (res < 0)

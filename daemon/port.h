@@ -12,6 +12,11 @@ int port_open(const char *path, int signal_fd);
  */
 int port_set_mode(int fd);
 
+/* The line speed the port reports, in bits per second; 0 when it hangs
+ * up, does not tell, or names a speed that is not one of the usual.
+ */
+unsigned long port_speed(int fd);
+
 /* Throw away what the kernel has not sent on the port yet.
  */
 void port_oflush(int fd);

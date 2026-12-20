@@ -10,15 +10,17 @@ with and the reasons behind its time-outs are recorded here.
 | File | Contents |
 |------|----------|
 | `daemon/osashcom.c` | `main()`: the command line, the self-pipe, the signal handlers, logging |
-| `daemon/port.c` | opening the port, its raw mode, `TIOCEXCL` and the port lock |
+| `daemon/port.c` | opening the port, its raw mode, its line speed, `TIOCEXCL` and the port lock |
 | `daemon/banner.c` | the scanner that tells a client's banner from noise |
 | `daemon/sshd.c` | starting and stopping one `sshd -i` |
 | `daemon/relay.c` | the loop that moves data between the port and sshd |
+| `daemon/virt.c` | whether this is a VirtualBox guest, from the DMI strings or the hypervisor's name for itself in CPUID, as systemd-detect-virt reads them; only the banner grace depends on it |
 | `daemon/io_loop.c` | `read_retry()` and `write_retry()`: `read()` and `write()` that start over after a signal |
 | `daemon/osashcom.h.in` | the header they all include, with the constants and the small helpers; meson turns it into `osashcom.h` at configure time |
 | `daemon/compiler.h` | what the compilers are asked for beyond C99: `TEMP_FAILURE_RETRY()` and `intr_retry()` where the former is missing, `ARRAY_SIZE()` with its guard against pointers, `assert_cc()` |
 | `etc/` | the systemd unit, the SysV init script and its sysconfig file, the first two as templates; `etc/meson.build` puts the prefix and `sysconfdir` in place of `@PREFIX@` and `@SYSCONFDIR@` and installs the unit under the prefix, the rest under `sysconfdir` |
 | `tests/test-banner.c` | unit tests of the scanner, `meson test` runs them |
+| `tests/test-virt.c` | unit tests of the two readings that tell a VirtualBox guest, `meson test` runs them |
 | `tests/cli.sh` | the command line's diagnostics, `--version`, `--help`, `--` and exit codes, `meson test` runs it |
 | `tests/banner/` | the re2c oracle of the scanner (`banner.re`, `fuzz-banner.c`), which compares the generated scanner with the hand-written one, both linked in and compiled apart; `meson test` runs it as `banner-oracle` where re2c is installed |
 | `tests/meson.build` | the tests `meson test` runs, the root's `meson.build` pulls it in |
@@ -216,9 +218,23 @@ match any more (`SSSH-`, `SSH-2S`) and are handed back as plain data at once.
 So the scanner returns, per byte, `BANNER_PASS` (plain data), `BANNER_HOLD` (a
 candidate is growing) or `BANNER_MATCH` (the candidate is a complete line),
 together with any plain data that was released before it. While waiting, plain
-data is dropped; during a session it goes to sshd, so an encrypted stream is
-delayed by at most the length of a candidate line, which in practice is a false
-positive of probability 2^-57 per byte.
+data is dropped; during a session it goes to sshd. A byte that can begin a
+banner, an `S`, holds back what follows it until the next byte decides. A
+complete false match in an encrypted stream has probability 2^-57 per byte, but
+a lone `S` at the end of a packet has 2^-8, and right there the client stops,
+waiting for sshd's answer to a packet sshd never got whole: left alone, that
+cost about one session in a hundred. So while a session runs, a candidate that
+is still pending once the port has been silent for the banner grace is passed
+on as data (`banner_scanner_flush()`, from `relay_session()`): a client's banner
+comes in one go, 255 bytes at most including its line end (RFC 4253), so a
+longer silence is not a banner being written. The grace is twice the time those
+255 bytes take at the line speed the port reports (`banner_grace()`, of what
+`port_speed()` tells): 22 ms at 115200 baud, 266 ms at 9600; at least 50 ms and
+at most 512 ms, also for a port that does not tell its speed. In a VirtualBox guest
+(`daemon/virt.c`) it is at most 125 ms: its serial port is as a rule a socket or a
+pipe that the emulation runs as fast as the guest takes, whatever speed the guest
+programs, 9600 by default; only a host serial device is set to that speed, and the
+guest cannot tell the two apart.
 
 A candidate is given up once it is longer than `BANNER_MAX` (8192, the longest
 line sshd accepts, `SSH_MAX_BANNER_LEN`), which is the one difference from the

@@ -161,3 +161,23 @@ BannerResult banner_feed(BannerScanner *s, uint8_t c) {
 
         return depth > 0 ? BANNER_HOLD : BANNER_PASS;
 }
+
+void banner_scanner_flush(BannerScanner *s) {
+        /* The candidate is plain data from here on, handed back once. */
+        s->released = s->start;
+        s->start = s->end;
+        s->state = BANNER_NONE;
+}
+
+uint64_t banner_grace(unsigned long bits_per_second, bool fakeslow) {
+        uint64_t limit = fakeslow ? BANNER_GRACE_VBOX_MAX_USEC : BANNER_GRACE_MAX_USEC;
+        uint64_t grace;
+
+        if (bits_per_second == 0)
+                return limit;
+
+        grace = UINT64_C(2) * 255 * 10 * UINT64_C(1000000) / bits_per_second;
+        if (grace < BANNER_GRACE_MIN_USEC)
+                return BANNER_GRACE_MIN_USEC;
+        return grace > limit ? limit : grace;
+}

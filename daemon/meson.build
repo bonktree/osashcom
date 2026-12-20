@@ -6,4 +6,5 @@ sources = files(
   'port.c',
   'relay.c',
   'sshd.c',
+  'virt.c',
 )
