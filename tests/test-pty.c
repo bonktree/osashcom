@@ -32,16 +32,17 @@
 #include <sys/prctl.h>
 #endif
 
-#define USEC_PER_SEC UINT64_C(1000000)
-#define MIN(a, b) ((a) < (b) ? (a) : (b))
+/* The broker's own headers: its constants and small helpers, among them
+ * the clock, and ARRAY_SIZE().
+ */
+#include "compiler.h"
+#include "osashcom.h"
 
 /* What the broker writes to the port, and what the client sends. */
 static const char idle_line[] = "\r\nosashcom: waiting for SSH version 2+ client banner.\r\n";
 static const char stopping_line[] = "\r\nosashcom: stopping.\r\n";
 static const char banner[] = "SSH-2.0-OpenSSH_9.6\r\n";
 static const char server_banner[] = "SSH-2.0-stand-in\r\n";
-
-typedef uint64_t usec_t;
 
 static int master = -1, log_fd = -1;
 static pid_t broker;
@@ -53,22 +54,6 @@ static size_t port_len, port_search;
 static uint8_t scratch[64 * 1024];
 static unsigned failures;
 static const char *scenario;
-
-static usec_t now_usec(void) {
-        struct timespec ts;
-
-        clock_gettime(CLOCK_MONOTONIC, &ts);
-        return (usec_t) ts.tv_sec * USEC_PER_SEC + (usec_t) ts.tv_nsec / 1000;
-}
-
-static void sleep_usec(usec_t usec) {
-        struct timespec ts = { .tv_sec = (time_t) (usec / USEC_PER_SEC),
-                               .tv_nsec = (long) (usec % USEC_PER_SEC) * 1000 };
-
-        for (;;)
-                if (nanosleep(&ts, &ts) == 0 || errno != EINTR)
-                        return;
-}
 
 static void fail(const char *what, ...) {
         va_list ap;
@@ -163,6 +148,11 @@ static bool expect_log_reading(const char *needle, usec_t timeout, bool read_por
 
 static bool expect_log(const char *needle, usec_t timeout) {
         return expect_log_reading(needle, timeout, true);
+}
+
+/* Whether the log holds `needle` anywhere, whatever was looked for last. */
+static bool has_log(const char *needle) {
+        return strstr(log_text, needle) != NULL;
 }
 
 static unsigned count_log(const char *needle) {
@@ -268,12 +258,27 @@ static void stall(void) {
               "the port never filled");
 }
 
-/* Run the broker on the pty slave, its log on a pipe. */
-static void start_broker(const char *path) {
+/* Run the broker on the pty slave, its log on a pipe. `extra` is what
+ * follows the slave on its command line, `--` and sshd's words, at most
+ * four of them.
+ */
+static void start_broker(const char *path, char *const *extra) {
         const char *slave = ptsname(master);
+        char *arguments[7] = { "osashcom", NULL, NULL, NULL, NULL, NULL, NULL };
+        size_t extra_count = 0;
         int fds[2];
 
+        arguments[1] = (char *) slave;
+        if (extra)
+                while (extra[extra_count]) {
+                        check(extra_count < 4, "too many words for the broker's command line");
+                        arguments[2 + extra_count] = extra[extra_count];
+                        extra_count++;
+                }
+
         check(slave != NULL, "ptsname: %s", strerror(errno));
+        if (slave == NULL)
+                exit(EXIT_FAILURE);
         if (pipe(fds) < 0) {
                 fail("pipe: %s", strerror(errno));
                 exit(EXIT_FAILURE);
@@ -302,7 +307,7 @@ static void start_broker(const char *path) {
                 /* Not to outlive the test, should that be killed. */
                 (void) prctl(PR_SET_PDEATHSIG, SIGKILL);
 #endif
-                execl(path, "osashcom", slave, (char *) NULL);
+                execv(path, arguments);
                 _exit(127);
         }
         if (broker < 0) {
@@ -315,6 +320,16 @@ static void start_broker(const char *path) {
         (void) fcntl(log_fd, F_SETFL, O_NONBLOCK);
         check(expect_log("waiting for a client", 5 * USEC_PER_SEC),
               "the broker did not start waiting");
+}
+
+/* Read the log to its end, which the broker's exit closes. What it said
+ * last is otherwise still in the pipe when its exit is seen.
+ */
+static void finish_log(void) {
+        usec_t end = now_usec() + USEC_PER_SEC;
+
+        while (log_fd >= 0 && now_usec() < end)
+                pump(end - now_usec(), false, 0);
 }
 
 /* Signal the broker and wait for it, for up to timeout. Returns how long
@@ -333,6 +348,7 @@ static usec_t stop_broker(int sig, usec_t timeout, bool read_port, int *ret_stat
                 if (done == broker) {
                         broker = 0;
                         *ret_status = status;
+                        finish_log();
                         return now_usec() - began;
                 }
                 if (done < 0) {
@@ -374,7 +390,7 @@ static void open_session(const char *then) {
 
 /* Sessions back to back, ended by sshd's exit, cleanly or not. */
 static void run_sessions(const char *path) {
-        start_broker(path);
+        start_broker(path, NULL);
         for (unsigned i = 1; i <= 3; i++) {
                 open_session("PING\n");
                 check(expect_port("PONG\n", 5 * USEC_PER_SEC, NULL),
@@ -399,7 +415,7 @@ static void run_sessions(const char *path) {
  * banner starts one all the same.
  */
 static void run_junk(const char *path) {
-        start_broker(path);
+        start_broker(path, NULL);
         check(send("junk\nnotssh\x01\n") == 0, "writing the garbage: %s", strerror(errno));
         drain(700 * 1000);
         check(count_log("client detected") == 0, "the garbage started a session");
@@ -412,7 +428,7 @@ static void run_junk(const char *path) {
  * served, what the old one still had to say is not for the new one.
  */
 static void run_new_client(const char *path) {
-        start_broker(path);
+        start_broker(path, NULL);
         open_session("HANG\n");
         check(send(banner) == 0, "writing the banner: %s", strerror(errno));
         check(send("PING\n") == 0, "writing PING: %s", strerror(errno));
@@ -433,7 +449,7 @@ static void run_new_client(const char *path) {
 static void run_restart(const char *path) {
         usec_t took;
 
-        start_broker(path);
+        start_broker(path, NULL);
         open_session("HANG\n");
         drain(200 * 1000);
         took = end_broker(SIGTERM, 10 * USEC_PER_SEC, true);
@@ -443,7 +459,7 @@ static void run_restart(const char *path) {
               "the session's sshd was not taken down");
 
         open_pty();
-        start_broker(path);
+        start_broker(path, NULL);
         open_session("PING\n");
         check(expect_port("PONG\n", 5 * USEC_PER_SEC, NULL), "no PONG after the restart");
         (void) end_broker(SIGTERM, 10 * USEC_PER_SEC, true);
@@ -455,12 +471,44 @@ static void run_restart(const char *path) {
 static void run_stopped(const char *path) {
         check(send(banner) == 0, "writing the banner: %s", strerror(errno));
         check(send("PING\n") == 0, "writing PING: %s", strerror(errno));
-        start_broker(path);
+        start_broker(path, NULL);
         drain(700 * 1000);
         check(count_log("client detected") == 0,
               "the banner from before the start began a session");
         open_session("PING\n");
         check(expect_port("PONG\n", 5 * USEC_PER_SEC, NULL), "no PONG after the start");
+}
+
+/* What follows `--` is the command line of sshd: its executable, here a
+ * name without a slash, which the broker looks up in the PATH compiled
+ * into it, and its options. The broker puts `-i` right behind the
+ * executable and its own options last, so that the operator's value of an
+ * option is the one sshd keeps; the stand-in notes what it was given.
+ */
+static void run_sshd_arguments(const char *path) {
+        static char *const extra[] = { "--", "sshd-stand-in", "-oBanner=/none", "-e", NULL };
+
+        start_broker(path, extra);
+        open_session("PING\n");
+        check(expect_port("PONG\n", 5 * USEC_PER_SEC, NULL), "no PONG from that sshd");
+        /* The stand-in notes its command line before it says its version, so
+         * all of that is in the log by now; where in it, the race of two
+         * processes decides, hence a search over all of it.
+         */
+        drain(100 * 1000);
+        check(has_log("sshd-stand-in: argument 1 -i\n"
+                      "sshd-stand-in: argument 2 -oBanner=/none\n"
+                      "sshd-stand-in: argument 3 -e\n"),
+              "`-i` is not first, or what followed -- is not behind it");
+        check(has_log("sshd-stand-in: argument 4 -o\n"
+                      "sshd-stand-in: argument 5 LoginGraceTime=30\n"
+                      "sshd-stand-in: argument 6 -o\n"
+                      "sshd-stand-in: argument 7 ClientAliveInterval=15\n"
+                      "sshd-stand-in: argument 8 -o\n"
+                      "sshd-stand-in: argument 9 ClientAliveCountMax=2\n"),
+              "the broker's options for sshd are not where they belong");
+        check(!has_log("sshd-stand-in: argument 10 "),
+              "sshd got a word beyond its command line");
 }
 
 /* A stop while nothing is pending: the line says so and the broker is
@@ -469,7 +517,7 @@ static void run_stopped(const char *path) {
 static void run_stop_idle(const char *path) {
         usec_t took;
 
-        start_broker(path);
+        start_broker(path, NULL);
         check(expect_port(idle_line, 3 * USEC_PER_SEC, NULL), "no idle line within 3 s");
         took = end_broker(SIGTERM, 5 * USEC_PER_SEC, true);
         check(took < 1500 * 1000, "the stop took %.2f s", (double) took / 1e6);
@@ -483,7 +531,7 @@ static void run_stop_idle(const char *path) {
 static void run_stop_stalled(const char *path) {
         usec_t took;
 
-        start_broker(path);
+        start_broker(path, NULL);
         open_session("DATA 2048\n");
         stall();
         took = end_broker(SIGTERM, 20 * USEC_PER_SEC, false);
@@ -505,7 +553,7 @@ static void run_drain_slow(const char *path) {
         usec_t began, took;
         int status = -1;
 
-        start_broker(path);
+        start_broker(path, NULL);
         open_session("DATA 2048\n");
         stall();
         began = now_usec();
@@ -514,6 +562,7 @@ static void run_drain_slow(const char *path) {
         for (;;) {
                 if (waitpid(broker, &status, WNOHANG) == broker) {
                         broker = 0;
+                        finish_log();
                         break;
                 }
                 if (now_usec() - began > 40 * USEC_PER_SEC)
@@ -563,7 +612,7 @@ static void run_drain_slow(const char *path) {
 static void run_idle_line(const char *path) {
         usec_t t0, t1 = 0, t2 = 0;
 
-        start_broker(path);
+        start_broker(path, NULL);
         t0 = now_usec();
         check(expect_port(idle_line, 3 * USEC_PER_SEC, &t1), "no idle line within 3 s");
         check(t1 - t0 >= 600 * 1000 && t1 - t0 <= 1600 * 1000,
@@ -584,7 +633,7 @@ static void run_idle_line(const char *path) {
 static void run_banner_timeout(const char *path) {
         usec_t began, took;
 
-        start_broker(path);
+        start_broker(path, NULL);
         check(send("SSH-2.0-Open") == 0, "writing the partial banner: %s", strerror(errno));
         began = now_usec();
         check(expect_log("discarded an incomplete banner line", 13 * USEC_PER_SEC),
@@ -603,6 +652,7 @@ static const struct {
         void (*run)(const char *broker_path);
 } scenarios[] = {
         { "sessions", run_sessions },
+        { "sshd-arguments", run_sshd_arguments },
         { "junk", run_junk },
         { "new-client", run_new_client },
         { "restart", run_restart },
@@ -623,7 +673,7 @@ int main(int argc, char *argv[]) {
                 return 2;
         }
         scenario = argv[2];
-        for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++)
+        for (size_t i = 0; i < ARRAY_SIZE(scenarios); i++)
                 if (strcmp(scenarios[i].name, scenario) == 0)
                         run = scenarios[i].run;
         if (!run) {

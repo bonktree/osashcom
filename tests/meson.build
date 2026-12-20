@@ -31,15 +31,19 @@ summary({'re2c (the banner-oracle test)': re2c.found()}, section : 'Programs', b
 
 # The broker over a pty, with a stand-in for sshd (sshd-stand-in.c) behind
 # it: a second copy of the broker is built to run the stand-in in place of
-# sshd, and test-pty.c plays the client on the other end of the pty, one
-# scenario per test.
+# sshd, and to look a sshd named without a slash up in the directory of
+# the stand-in; test-pty.c plays the client on the other end of the pty,
+# one scenario per test.
 stand_in = executable('sshd-stand-in', 'sshd-stand-in.c')
 pty_broker = executable('osashcom-under-test', sources, osashcom_h,
-  c_args : '-DSSHD_PATH="@0@"'.format(stand_in.full_path()),
+  c_args : ['-DSSHD_PATH="@0@"'.format(stand_in.full_path()),
+            '-DSECURE_PATH="@0@"'.format(fs.parent(stand_in.full_path()))],
   include_directories : [daemon_inc, root_inc])
-test_pty = executable('test-pty', 'test-pty.c')
+test_pty = executable('test-pty', 'test-pty.c',
+  include_directories : [daemon_inc, root_inc])
 foreach scenario : ['banner-timeout', 'drain-slow', 'idle-line', 'junk', 'new-client',
-                    'restart', 'sessions', 'stop-idle', 'stop-stalled', 'stopped']
+                    'restart', 'sessions', 'sshd-arguments', 'stop-idle', 'stop-stalled',
+                    'stopped']
   test('pty-' + scenario, test_pty,
     args : [pty_broker.full_path(), scenario],
     depends : [pty_broker, stand_in],

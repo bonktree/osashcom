@@ -16,10 +16,10 @@ with and the reasons behind its time-outs are recorded here.
 | `daemon/relay.c` | the loop that moves data between the port and sshd |
 | `daemon/io_loop.c` | `read_retry()` and `write_retry()`: `read()` and `write()` that start over after a signal |
 | `daemon/osashcom.h.in` | the header they all include, with the constants and the small helpers; meson turns it into `osashcom.h` at configure time |
-| `daemon/compiler.h` | what the compilers are asked for beyond C99: `TEMP_FAILURE_RETRY()` and `intr_retry()`, `ARRAY_SIZE()`, `assert_cc()` |
+| `daemon/compiler.h` | what the compilers are asked for beyond C99: `TEMP_FAILURE_RETRY()` and `intr_retry()` where the former is missing, `ARRAY_SIZE()` with its guard against pointers, `assert_cc()` |
 | `etc/` | the systemd unit, the SysV init script and its sysconfig file, the first two as templates; `etc/meson.build` puts the prefix and `sysconfdir` in place of `@PREFIX@` and `@SYSCONFDIR@` and installs the unit under the prefix, the rest under `sysconfdir` |
 | `tests/test-banner.c` | unit tests of the scanner, `meson test` runs them |
-| `tests/cli.sh` | the command line's diagnostics, `--version` and exit codes, `meson test` runs it |
+| `tests/cli.sh` | the command line's diagnostics, `--version`, `--help`, `--` and exit codes, `meson test` runs it |
 | `tests/banner/` | the re2c oracle of the scanner (`banner.re`, `fuzz-banner.c`), which compares the generated scanner with the hand-written one, both linked in and compiled apart; `meson test` runs it as `banner-oracle` where re2c is installed |
 | `tests/meson.build` | the tests `meson test` runs, the root's `meson.build` pulls it in |
 | `tests/test-pty.c`, `tests/sshd-stand-in.c` | the broker over a pty with a stand-in for sshd behind it: a second copy of the broker is built with the stand-in in place of `SSHD_PATH`, and the test plays the client on the other end of the pty, one scenario per test (`pty-*`, doc/testing.md) |
@@ -31,15 +31,29 @@ so `return log_error_errno(r, ...)` is one statement.
 
 ## Command line
 
-    osashcom DEVICE
+    osashcom DEVICE [-- SSHD [OPTION ...]]
 
-`DEVICE` is the absolute path of a character device. There are no options:
-`--help` is not a device path and is answered like any other invalid argument,
-with a diagnostic, the version and the usage line on stderr, exit status 2.
-`--version` is the one argument told apart: the version and the usage line go to
-stdout, with exit status 0. A device that cannot be used makes for exit status
-1, with a diagnostic. A stop signal ends the program with status 0 once
-whatever was in flight has drained.
+`DEVICE` is the absolute path of a character device. `--version` and `--help`,
+alone, print the version and the usage line to stdout and exit with status 0.
+Anything else that is not a device path is answered like an invalid argument,
+with a diagnostic, the version and the usage line on stderr, exit status 2: a
+relative path, a second word where `--` belongs, a `--` without a device in
+front of it, a `--` with nothing or with more than 64 words behind it.
+Without `--`, `/usr/sbin/sshd` is run as `sshd -i -o LoginGraceTime=30
+-o ClientAliveInterval=15 -o ClientAliveCountMax=2`. What follows `--` is
+the command line of sshd instead, its executable first: `-i` goes right
+behind the executable and the three options last, in every case, so
+`osashcom /dev/ttyS1 -- sshd -oLoginGraceTime=60 -d` runs
+`sshd -i -oLoginGraceTime=60 -d -o LoginGraceTime=30
+-o ClientAliveInterval=15 -o ClientAliveCountMax=2`. sshd keeps to the first
+value an option is given, so an option given there is the one that counts.
+The executable is run with `execvp()`: a name without a slash is looked up
+in `PATH`, and that `PATH` is the one compiled into the broker (`SECURE_PATH`,
+by default `/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin`), not the one the
+broker was started with; sshd then runs with it too.
+A device that cannot be used makes for exit status 1,
+with a diagnostic. A stop signal ends the program with status 0 once whatever
+was in flight has drained.
 
 ## The port
 
@@ -226,12 +240,14 @@ completed banner in the same read are the same client's and are not scanned.
 
 `sshd_start()` forks, makes the pipes to sshd's stdin and stdout, and execs
 `/usr/sbin/sshd -i -o LoginGraceTime=30 -o ClientAliveInterval=15
--o ClientAliveCountMax=2`. sshd starts a session of its own, so no signal meant
-for the broker reaches it. A third pipe, close-on-exec on sshd's side, reports a
-failed `execv()`: the broker logs `Failed to execute /usr/sbin/sshd: ...`,
-stays on the port, and the client's banner is consumed. sshd logs through
-syslog like the system sshd, not to the broker's stderr (no `-e`), so its own
-messages are found under its syslog identity, not in the unit's journal.
+-o ClientAliveCountMax=2`, or what `--` named on osashcom's own command line
+in that order (see the command line). sshd starts a session of its own, so
+no signal meant for the broker reaches it. A third pipe, close-on-exec on
+sshd's side, reports a failed `execvp()`: the broker logs
+`Failed to execute /usr/sbin/sshd: ...`, stays on the port, and the client's
+banner is consumed. sshd logs through syslog like the system sshd, not to the
+broker's stderr (no `-e`), so its own messages are found under its syslog
+identity, not in the unit's journal.
 
 ## Portability
 

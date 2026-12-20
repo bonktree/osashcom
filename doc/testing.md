@@ -68,6 +68,7 @@ its stdin. One scenario per test, each on a pty of its own:
 | `pty-new-client` | a banner while a session runs | `sshd exited with status 0, new client detected`, then the new session answers PONG |
 | `pty-restart` | a stop during a live session | SIGTERM ends the session and the broker within 2 s with `sshd exited with status 0`; the next instance serves at once |
 | `pty-stopped` | a client while the service is down | the banner that was written before the start begins nothing; a fresh one is served |
+| `pty-sshd-arguments` | `--` on the command line | the stand-in, found by its bare name through the `PATH` compiled into the broker, is given `-i`, then `-oBanner=/none -e`, then the broker's three options, in that order and nothing more |
 | `pty-stop-idle` | a stop while waiting for a client | `osashcom: stopping.` on the port, and the broker is gone within 1.5 s |
 | `pty-stop-stalled` | a stop while the client reads nothing | exit after 4.5 to 7 s with `the client stopped taking data, dropping what is left` and `sshd exited with status 0`, nothing about a slow client |
 | `pty-drain-slow` | a stop while the client reads 16 KiB every 0.75 s | exit after 5.8 to 30 s with no `dropping` line; the byte pattern lies whole on the port, and all of it, short of what the last read left behind |

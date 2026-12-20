@@ -15,8 +15,9 @@
  * broker closes its stdin, whatever it still had to say.
  *
  * On the broker's stderr, which the test reads as the broker's log, it
- * notes when its output is stuck for want of a reader ("blocked"), and on
- * its way out how much of the pattern went out.
+ * notes the command line it was given, when its output is stuck for want
+ * of a reader ("blocked"), and on its way out how much of the pattern
+ * went out.
  */
 
 #include <errno.h>
@@ -34,9 +35,9 @@
 /* How long the output may wait for a reader before the stand-in says so. */
 #define BLOCKED_MS 300
 
-static void note(const char *what, unsigned long n) {
-        char line[96];
-        int len = snprintf(line, sizeof(line), "sshd-stand-in: %s %lu\n", what, n);
+static void note(const char *what, const char *text) {
+        char line[256];
+        int len = snprintf(line, sizeof(line), "sshd-stand-in: %s %s\n", what, text);
         ssize_t ignored = 0;
 
         if (len > 0)
@@ -44,7 +45,14 @@ static void note(const char *what, unsigned long n) {
         (void) ignored;
 }
 
-int main(void) {
+static void note_count(const char *what, unsigned long n) {
+        char text[32];
+
+        (void) snprintf(text, sizeof(text), "%lu", n);
+        note(what, text);
+}
+
+int main(int argc, char *argv[]) {
         static const uint8_t version[] = "SSH-2.0-stand-in\r\n";
         static uint8_t block[64 * 1024];
         static char reply[64], line[128];
@@ -55,6 +63,12 @@ int main(void) {
 
         for (size_t i = 0; i < sizeof(block); i++)
                 block[i] = (uint8_t) i;
+        for (int i = 1; i < argc; i++) {
+                char what[32];
+
+                (void) snprintf(what, sizeof(what), "argument %d", i);
+                note(what, argv[i]);
+        }
 
         if (fcntl(STDOUT_FILENO, F_SETFL, O_NONBLOCK) < 0)
                 return 1;
@@ -78,7 +92,7 @@ int main(void) {
                 }
                 if (ready == 0) {
                         /* Still nothing taken: the broker has no room, the port is stuck. */
-                        note("blocked", 0);
+                        note_count("blocked", 0);
                         waiting_for_reader = false;
                 }
 
@@ -117,7 +131,7 @@ int main(void) {
                         }
                         /* A pipe the broker no longer reads ends this, as it would sshd. */
                         if ((fds[1].revents & (POLLERR | POLLHUP)) && to_say) {
-                                note("pattern bytes out", written);
+                                note_count("pattern bytes out", written);
                                 return 0;
                         }
                 }
@@ -128,7 +142,7 @@ int main(void) {
 
                         if (n == 0) {
                                 /* The client is gone. */
-                                note("pattern bytes out", written);
+                                note_count("pattern bytes out", written);
                                 return 0;
                         }
                         if (n < 0) {
@@ -163,7 +177,7 @@ int main(void) {
                                                    strtoul(line + 5, NULL, 10) * 1024u);
                                         written = 0;
                                 } else if (strncmp(line, "EXIT ", 5) == 0) {
-                                        note("pattern bytes out", written);
+                                        note_count("pattern bytes out", written);
                                         exit((int) (strtoul(line + 5, NULL, 10) & 0xffu));
                                 } else if (strcmp(line, "HANG") == 0)
                                         hang = true;

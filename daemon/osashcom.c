@@ -10,6 +10,7 @@
 #include "io_loop.h"
 #include "port.h"
 #include "relay.h"
+#include "sshd.h"
 
 void log_full(const char *format, ...) {
         va_list ap;
@@ -38,12 +39,13 @@ int log_full_errno(int error, const char *format, ...) {
 static void fprint_usage(FILE* out) {
         fprintf(out, "%s %s\n", PROGRAM_NAME, PROGRAM_VERSION);
         fprintf(out,
-                "usage: %s DEVICEFILE\n",
+                "usage: %s DEVICEFILE [-- SSHD [OPTION ...]]\n",
                 PROGRAM_NAME);
 }
 
-/* --help is no option: it is not a device path, and lands here
- * like any other. This can also be called for informational purposes.
+/* --version and --help say what this is and leave: the version and the
+ * usage line go to stdout. Any other exit goes through here too, with the
+ * usage on stderr behind the diagnostic.
  */
 static void help_usage(int exit_code) {
         FILE *out = exit_code == EXIT_SUCCESS ? stdout : stderr;
@@ -137,23 +139,50 @@ fail:
 
 int main(int argc, char *argv[]) {
         const char *device;
+        char *const *sshd_argv = NULL;
+        size_t sshd_argc = 0;
         int signal_fd = -EBADF;
         int port = -EBADF;
         int r;
 
-        if (argc < 2) {
+        /* A leading -- ends osashcom's arguments before any device was named. */
+        if (argc < 2 || strcmp(argv[1], "--") == 0) {
                 log_error("expected path to a device.");
                 help_usage(EXIT_INVALIDARGUMENT);
         }
-        if (argc > 2) {
-                log_error("too many arguments.");
-                help_usage(EXIT_INVALIDARGUMENT);
-        }
-        if (strcmp(argv[1], "--version") == 0)
+        if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "--help") == 0) {
+                if (argc > 2) {
+                        log_error("too many arguments.");
+                        help_usage(EXIT_INVALIDARGUMENT);
+                }
                 help_usage(EXIT_SUCCESS);
+        }
+
         device = argv[1];
         if (device[0] != '/') {
                 log_error("%s: device path must be absolute.", device);
+                help_usage(EXIT_INVALIDARGUMENT);
+        }
+
+        /* `--` ends osashcom's arguments; what follows is the command line of
+         * sshd, its executable first. The broker puts `-i` right behind the
+         * executable and the options it needs itself last, see
+         * sshd_set_command().
+         */
+        if (argc > 2 && strcmp(argv[2], "--") != 0) {
+                log_error("too many arguments (sshd's command line goes behind --).");
+                help_usage(EXIT_INVALIDARGUMENT);
+        }
+        if (argc > 2) {
+                if (argc == 3) {
+                        log_error("expected sshd's command line behind --.");
+                        help_usage(EXIT_INVALIDARGUMENT);
+                }
+                sshd_argc = (size_t) (argc - 3);
+                sshd_argv = argv + 3;
+        }
+        if (sshd_argc > SSHD_COMMAND_MAX) {
+                log_error("no more than %u words may follow --.", SSHD_COMMAND_MAX);
                 help_usage(EXIT_INVALIDARGUMENT);
         }
 
@@ -174,7 +203,7 @@ int main(int argc, char *argv[]) {
                 goto out;
         }
 
-        r = relay_run(port, signal_fd, device);
+        r = relay_run(port, signal_fd, device, sshd_argv, sshd_argc);
 
 out:
         if (port >= 0)

@@ -11,17 +11,70 @@
 #include "compiler.h"
 #include "io_loop.h"
 
-/* sshd -i serves exactly one connection on its standard streams;
- * the options end a session whose client has abruptly vanished.
+/* Not every <unistd.h> declares it.
  */
-static char *const sshd_arguments[] = {
-        SSHD_PATH,
-        "-i",
+extern char **environ;
+
+/* sshd -i serves exactly one connection on its standard streams;
+ * the options end a session whose client has abruptly vanished. Options
+ * given behind `--` on osashcom's own command line come in front of them,
+ * see sshd_set_command(): sshd keeps to the first value an option is
+ * given, so that is the one that counts.
+ */
+static char *const sshd_options[] = {
         "-o", "LoginGraceTime=30",
         "-o", "ClientAliveInterval=15",
         "-o", "ClientAliveCountMax=2",
-        NULL,
 };
+assert_cc(ARRAY_SIZE(sshd_options) <= SSHD_OPTIONS_MAX);
+
+int sshd_set_command(Sshd *s, char *const *command, size_t count) {
+        size_t n = 0;
+
+        if (count > SSHD_COMMAND_MAX)
+                return -E2BIG;
+
+        s->arguments[n++] = count > 0 ? command[0] : SSHD_PATH;
+        s->arguments[n++] = "-i";
+        if (count > 1) {
+                memcpy(s->arguments + n, command + 1, (count - 1) * sizeof(*command));
+                n += count - 1;
+        }
+        memcpy(s->arguments + n, sshd_options, sizeof(sshd_options));
+        s->arguments[n + ARRAY_SIZE(sshd_options)] = NULL;
+
+        return 0;
+}
+
+/* Room for the environment sshd is run with, see use_secure_path(): no
+ * heap and no variable-length array, so it cannot grow past this.
+ */
+#define ENVIRONMENT_MAX 512u
+
+/* Make the environment sshd is run with: ours, with PATH replaced by
+ * SECURE_PATH, for a sshd that was named without a slash and is looked
+ * up. Returns 0, or -1 with errno when the environment has more than
+ * ENVIRONMENT_MAX words.
+ */
+static int use_secure_path(void) {
+        static char *environment[ENVIRONMENT_MAX + 1];
+        size_t n = 0;
+
+        for (char **e = environ; *e != NULL; e++) {
+                if (strncmp(*e, "PATH=", 5) == 0)
+                        continue;
+                if (n == ENVIRONMENT_MAX) {
+                        errno = E2BIG;
+                        return -1;
+                }
+                environment[n++] = *e;
+        }
+        environment[n++] = "PATH=" SECURE_PATH;
+        environment[n] = NULL;
+        environ = environment;
+
+        return 0;
+}
 
 /* Wait up to timeout for sshd to exit and collect its status. Its output
  * is read and dropped meanwhile, so that sshd, which cannot write to a
@@ -70,6 +123,7 @@ int sshd_start(Sshd *s) {
         int r;
 
         assert(s->pid == 0 && s->in_w < 0 && s->out_r < 0);
+        assert(s->arguments[0] != NULL);
 
         if (pipe(to_server) < 0) {
                 r = log_error_errno(errno, "data pipe: %m");
@@ -143,7 +197,15 @@ int sshd_start(Sshd *s) {
                 (void) setsid();
                 (void) signal(SIGPIPE, SIG_DFL);
 
-                execv(SSHD_PATH, sshd_arguments);
+                /* A name without a slash is looked up in PATH: in a PATH of our
+                 * own, not the one the broker was started with.
+                 */
+                if (strchr(s->arguments[0], '/') == NULL && use_secure_path() < 0) {
+                        error = errno;
+                        goto child_fail;
+                }
+
+                execvp(s->arguments[0], s->arguments);
                 error = errno;
 
         child_fail:
@@ -168,7 +230,7 @@ int sshd_start(Sshd *s) {
 
                 (void) intr_retry(waitpid(s->pid, &status, 0));
                 s->pid = 0;
-                r = log_error_errno(-error, "Failed to execute %s: %m", SSHD_PATH);
+                r = log_error_errno(-error, "Failed to execute %s: %m", s->arguments[0]);
                 goto fail_s;
         }
 

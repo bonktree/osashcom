@@ -543,7 +543,8 @@ fail:
 
 static Relay s_relay;
 
-int relay_run(int port, int signal_fd, const char *path) {
+int relay_run(int port, int signal_fd, const char *path,
+              char *const *sshd_argv, size_t sshd_argc) {
         int res;
 
         struct relay* relay = &s_relay;
@@ -551,6 +552,10 @@ int relay_run(int port, int signal_fd, const char *path) {
         relay->signal_fd = signal_fd;
         relay->path = path;
         relay->sshd = (Sshd) SSHD_NONE;
+
+        res = sshd_set_command(&relay->sshd, sshd_argv, sshd_argc);
+        if (res < 0)
+                return res;
 
         for (;;) {
                 res = relay_wait_for_banner(relay);

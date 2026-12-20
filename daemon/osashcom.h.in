@@ -19,6 +19,15 @@
 #define SSHD_PATH "/usr/sbin/sshd"
 #endif
 
+/* The PATH a sshd named without a slash behind `--` is looked up in, and
+ * the PATH it then runs with: the one the broker was started with is not
+ * trusted with that. A name with a slash is not looked up at all, and
+ * without `--` there is nothing to look up.
+ */
+#ifndef SECURE_PATH
+#define SECURE_PATH "/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+#endif
+
 /* What main() exits with when the command line is invalid. */
 #define EXIT_INVALIDARGUMENT 2
 
