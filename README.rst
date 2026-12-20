@@ -62,7 +62,7 @@ The broker:
 
 * if a new ``SSH-2.0-...`` line shows up while a session is active, the old session is stale and is replaced by a fresh ``sshd -i`` for the new client (fixes 2);
 
-* starts sshd with ``LoginGraceTime=30``, ``ClientAliveInterval=15``, ``ClientAliveCountMax=2`` so dead sessions are reaped.
+* starts sshd with ``ClientAliveCountMax=2``, ``ClientAliveInterval=15``, ``LoginGraceTime=30`` so dead sessions are reaped.
 
 Install on the target
 ---------------------

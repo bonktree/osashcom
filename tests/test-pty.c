@@ -502,11 +502,11 @@ static void run_sshd_arguments(const char *path) {
                       "sshd-stand-in: argument 3 -e\n"),
               "`-i` is not first, or what followed -- is not behind it");
         check(has_log("sshd-stand-in: argument 4 -o\n"
-                      "sshd-stand-in: argument 5 LoginGraceTime=30\n"
+                      "sshd-stand-in: argument 5 ClientAliveCountMax=2\n"
                       "sshd-stand-in: argument 6 -o\n"
                       "sshd-stand-in: argument 7 ClientAliveInterval=15\n"
                       "sshd-stand-in: argument 8 -o\n"
-                      "sshd-stand-in: argument 9 ClientAliveCountMax=2\n"),
+                      "sshd-stand-in: argument 9 LoginGraceTime=30\n"),
               "the broker's options for sshd are not where they belong");
         check(!has_log("sshd-stand-in: argument 10 "),
               "sshd got a word beyond its command line");

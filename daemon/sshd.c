@@ -22,9 +22,9 @@ extern char **environ;
  * given, so that is the one that counts.
  */
 static char *const sshd_options[] = {
-        "-o", "LoginGraceTime=30",
-        "-o", "ClientAliveInterval=15",
         "-o", "ClientAliveCountMax=2",
+        "-o", "ClientAliveInterval=15",
+        "-o", "LoginGraceTime=30",
 };
 assert_cc(ARRAY_SIZE(sshd_options) <= SSHD_OPTIONS_MAX);
 

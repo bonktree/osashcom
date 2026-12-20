@@ -50,7 +50,7 @@ DEVICEFILE
 **--**
     Ends ``osashcom``'s own arguments.
     What follows is the command line of sshd, its executable first, of which at most 64 words may be given.
-    The broker puts ``-i`` right behind the executable and its own options last (see `SSHD`_), so ``osashcom /dev/ttyS1 -- sshd -oLoginGraceTime=60 -d`` runs ``sshd -i -oLoginGraceTime=60 -d -o LoginGraceTime=30 -o ClientAliveInterval=15 -o ClientAliveCountMax=2``.
+    The broker puts ``-i`` right behind the executable and its own options last (see `SSHD`_), so ``osashcom /dev/ttyS1 -- sshd -oLoginGraceTime=60 -d`` runs ``sshd -i -oLoginGraceTime=60 -d -o ClientAliveCountMax=2 -o ClientAliveInterval=15 -o LoginGraceTime=30``.
     sshd keeps to the first value an option is given, so an option given here is the one that counts.
 
 **--version**
@@ -64,11 +64,11 @@ SSHD
 ====
 sshd is run with ``-i`` and these options, which end a session whose client has abruptly vanished:
 
+``-o ClientAliveCountMax=2`` ``-o ClientAliveInterval=15``
+    Send a keepalive message every 15 seconds and end the session once two in a row went unanswered.
+
 ``-o LoginGraceTime=30``
     Close the connection if the client has not authenticated within 30 seconds.
-
-``-o ClientAliveInterval=15`` ``-o ClientAliveCountMax=2``
-    Send a keepalive message every 15 seconds and end the session once two in a row went unanswered.
 
 A sshd named without a slash behind ``--`` is looked up in the ``PATH`` compiled into the broker (``/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin`` by default), not in the ``PATH`` the broker was started with; sshd then runs with that ``PATH`` too.
 sshd starts a session of its own, so no signal meant for the broker reaches it, and it inherits none of the broker's descriptors.

@@ -60,8 +60,8 @@ Command line
 ``DEVICE`` is the absolute path of a character device.
 ``--version`` and ``--help``, alone, print the version and the usage line to stdout and exit with status 0.
 Anything else that is not a device path is answered like an invalid argument, with a diagnostic, the version and the usage line on stderr, exit status 2: a relative path, a second word where ``--`` belongs, a ``--`` without a device in front of it, a ``--`` with nothing or with more than 64 words behind it.
-Without ``--``, ``/usr/sbin/sshd`` is run as ``sshd -i -o LoginGraceTime=30 -o ClientAliveInterval=15 -o ClientAliveCountMax=2``.
-What follows ``--`` is the command line of sshd instead, its executable first: ``-i`` goes right behind the executable and the three options last, in every case, so ``osashcom /dev/ttyS1 -- sshd -oLoginGraceTime=60 -d`` runs ``sshd -i -oLoginGraceTime=60 -d -o LoginGraceTime=30 -o ClientAliveInterval=15 -o ClientAliveCountMax=2``.
+Without ``--``, ``/usr/sbin/sshd`` is run as ``sshd -i -o ClientAliveCountMax=2 -o ClientAliveInterval=15 -o LoginGraceTime=30``.
+What follows ``--`` is the command line of sshd instead, its executable first: ``-i`` goes right behind the executable and the three options last, in every case, so ``osashcom /dev/ttyS1 -- sshd -oLoginGraceTime=60 -d`` runs ``sshd -i -oLoginGraceTime=60 -d -o ClientAliveCountMax=2 -o ClientAliveInterval=15 -o LoginGraceTime=30``.
 sshd keeps to the first value an option is given, so an option given there is the one that counts.
 The executable is run with ``execvp()``: a name without a slash is looked up in ``PATH``, and that ``PATH`` is the one compiled into the broker (``SECURE_PATH``, by default ``/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin``), not the one the broker was started with; sshd then runs with it too.
 A device that cannot be used makes for exit status 1, with a diagnostic.
@@ -187,7 +187,7 @@ Reads from the port are scanned byte by byte; the bytes after a completed banner
 sshd
 ====
 
-``sshd_start()`` forks, makes the pipes to sshd's stdin and stdout, and execs ``/usr/sbin/sshd -i -o LoginGraceTime=30 -o ClientAliveInterval=15 -o ClientAliveCountMax=2``, or what ``--`` named on osashcom's own command line in that order (see `Command line`_).
+``sshd_start()`` forks, makes the pipes to sshd's stdin and stdout, and execs ``/usr/sbin/sshd -i -o ClientAliveCountMax=2 -o ClientAliveInterval=15 -o LoginGraceTime=30``, or what ``--`` named on osashcom's own command line in that order (see `Command line`_).
 sshd starts a session of its own, so no signal meant for the broker reaches it.
 A third pipe, close-on-exec on sshd's side, reports a failed ``execvp()``: the broker logs ``Failed to execute /usr/sbin/sshd: ...``, stays on the port, and the client's banner is consumed.
 sshd logs through syslog like the system sshd, not to the broker's stderr (no ``-e``), so its own messages are found under its syslog identity, not in the unit's journal.
