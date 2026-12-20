@@ -14,7 +14,7 @@ Example setup
 
 * Host: python3 and the OpenSSH client.
 
-* The tests that need this VM stay in ``contrib/tests/``; ``tests/`` holds what ``meson test`` runs without it (defined in ``tests/meson.build``): the scanner's unit tests, those of the VirtualBox detection, the command line, ``banner-oracle``, which needs re2c and is only set up where it is installed, and the broker over a pty, below.
+* The tests that need this VM stay in ``contrib/tests/``; ``tests/`` holds what ``meson test`` runs without it (defined in ``tests/meson.build``): the scanner's unit tests, those of the VirtualBox detection, the command line, ``banner-oracle``, which needs re2c and is only set up where it is installed, the header of the manual page, likewise only where ``rst2man`` is installed, and the broker over a pty, below.
 
 * The VM's root shell is on ``localhost:2330``; ``contrib/tests/vmconsole.py`` drives it from a script (``vmconsole.py 'systemctl restart osashcom@ttyS1'``, or ``--put local remote`` to copy a file when the serial link itself is down).
 

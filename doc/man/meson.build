@@ -1,9 +1,11 @@
 rst2man = find_program('rst2man', 'rst2man.py', required : false)
+manpage = files('manpage.py')
+man_source = files('osashcom.rst')
 if rst2man.found()
   custom_target('osashcom.8',
-    input : 'osashcom.rst',
+    input : man_source,
     output : 'osashcom.8',
-    command : [rst2man, '--strict', '@INPUT@', '@OUTPUT@'],
+    command : [manpage, '@INPUT@', meson.project_version(), rst2man, '@OUTPUT@'],
     install : true,
     install_dir : get_option('mandir') / 'man8',
   )

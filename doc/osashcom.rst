@@ -35,12 +35,16 @@ Source layout
      - what the compilers are asked for beyond C99: ``TEMP_FAILURE_RETRY()`` and ``intr_retry()`` where the former is missing, ``ARRAY_SIZE()`` with its guard against pointers, ``assert_cc()``
    * - ``etc/``
      - the systemd unit, the SysV init script and its sysconfig file, the first two as templates; ``etc/meson.build`` puts the prefix and ``sysconfdir`` in place of ``@PREFIX@`` and ``@SYSCONFDIR@`` and installs the unit under the prefix, the rest under ``sysconfdir``
+   * - ``doc/man/``
+     - the manual page ``osashcom(8)``: ``osashcom.rst`` is its source, without a version and a date; ``manpage.py`` adds both, the version from ``meson.build`` and the date from ``SOURCE_DATE_EPOCH``, and runs rst2man; ``doc/man/meson.build`` builds it where docutils is installed
    * - ``tests/test-banner.c``
      - unit tests of the scanner, ``meson test`` runs them
    * - ``tests/test-virt.c``
      - unit tests of the two readings that tell a VirtualBox guest, ``meson test`` runs them
    * - ``tests/cli.sh``
      - the command line's diagnostics, ``--version``, ``--help``, ``--`` and exit codes, ``meson test`` runs it
+   * - ``tests/man.sh``
+     - the manual page's header: the version and the date, ``meson test`` runs it as ``man`` where rst2man is installed
    * - ``tests/banner/``
      - the re2c oracle of the scanner (``banner.re``, ``fuzz-banner.c``), which compares the generated scanner with the hand-written one, both linked in and compiled apart; ``meson test`` runs it as ``banner-oracle`` where re2c is installed
    * - ``tests/meson.build``

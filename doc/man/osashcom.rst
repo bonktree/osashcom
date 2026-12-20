@@ -8,8 +8,6 @@ SSH server broker for a serial port, one session at a time
 
 :Manual section: 8
 :Manual group: System Administration
-:Version: 0.4
-:Date: 2026-12-22
 
 SYNOPSIS
 ========

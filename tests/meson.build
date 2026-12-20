@@ -12,6 +12,13 @@ test('cli', find_program('cli.sh'),
   depends : exe
 )
 
+# The header of the manual page (doc/man/): the version is that of the
+# project, the date the one SOURCE_DATE_EPOCH gives; only where rst2man is.
+if rst2man.found()
+  test('man', find_program('man.sh'),
+    args : [manpage, man_source, rst2man, meson.project_version()])
+endif
+
 # The oracle of the banner scanner: the same two patterns run through re2c,
 # compared with the hand-written automaton on random streams (banner/).
 # re2c is needed for nothing else, so the test is only set up where it is.

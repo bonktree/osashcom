@@ -70,6 +70,7 @@ Install on the target
 Consider the serial port device we are running on is ``/dev/ttyS1``.
 
 ``meson`` builds the program and installs it with its unit, its SysV script, its sysconfig file and, where docutils supplies ``rst2man``, its manual page.
+The page names the version of the project and the day ``SOURCE_DATE_EPOCH`` names, or the day of the build without the variable.
 Where, the options say: the binary under the prefix (``/usr/local/bin/osashcom`` by default), the unit under ``prefix/lib/systemd/system``, the manual page under ``prefix/share/man``, and the script with its configuration under ``sysconfdir``, which is relative to the prefix unless given absolute.
 ``/etc`` is what the system expects::
 
@@ -80,16 +81,18 @@ Where, the options say: the binary under the prefix (``/usr/local/bin/osashcom``
 
 That puts ``/usr/local/bin/osashcom``, ``/usr/local/lib/systemd/system/osashcom@.service``, ``/usr/local/share/man/man8/osashcom.8``, ``/etc/init.d/osashcom`` and ``/etc/sysconfig/osashcom`` in place; the unit and the script name the binary and the configuration by these paths.
 
-Without meson, the `design notes <doc/osashcom.rst>`__ show how to build the program with a bare ``cc``; the unit and the script are templates, installed by hand with their two placeholders replaced::
+Without meson, the `design notes <doc/osashcom.rst>`__ show how to build the program with a bare ``cc``; the unit and the script are templates, installed by hand with their two placeholders replaced, and the manual page is built by the script meson runs::
 
     prefix=/usr/local; sysconfdir=/etc
+    version=$(sed -n "s/^  version : '\(.*\)',/\1/p" meson.build)
     install -D -m755 osashcom $DESTDIR$prefix/bin/osashcom
     mkdir -p $DESTDIR$prefix/lib/systemd/system
     sed "s|@PREFIX@|$prefix|;s|@SYSCONFDIR@|$sysconfdir|" \
         etc/systemd/system/osashcom@.service.in \
         > $DESTDIR$prefix/lib/systemd/system/osashcom@.service
     mkdir -p $DESTDIR$prefix/share/man/man8
-    rst2man doc/man/osashcom.rst > $DESTDIR$prefix/share/man/man8/osashcom.8
+    doc/man/manpage.py doc/man/osashcom.rst "$version" rst2man \
+        $DESTDIR$prefix/share/man/man8/osashcom.8
 
 Alternatively, on machines not governed by systemd::
 

@@ -43,8 +43,8 @@ exe = executable(
   install : true,
 )
 
+subdir('doc/man')
+
 subdir('tests')
 
 subdir('etc')
-
-subdir('doc/man')
